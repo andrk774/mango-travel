@@ -2,7 +2,28 @@
 
 Русскоязычный сайт с поиском туров, заявками, кабинетом туриста и рабочим местом сотрудника. В комплекте FastAPI, SQLite с WAL, HTML, CSS, JavaScript, локальные фотографии, шрифты и значки. Специальной сборки фронтенда нет.
 
+[Галерея · 23 снимка](docs/GALLERY.md) · [Скачать сборку](https://github.com/andrk774/mango-travel/releases) · [Быстрый запуск](#quick-start)
+
+[![Главная страница с поиском туров и популярными направлениями](docs/screenshots/desktop.png)](docs/screenshots/desktop.png)
+
+| Каталог и фильтры | Очередь заявок |
+|:---:|:---:|
+| [![Каталог и фильтры](docs/screenshots/catalog.png)](docs/screenshots/catalog.png) | [![Очередь заявок](docs/screenshots/admin.png)](docs/screenshots/admin.png) |
+
+<details>
+<summary>Как выглядит на телефоне</summary>
+
+| Главная | Даты заезда | Карточка тура |
+|:---:|:---:|:---:|
+| [![Главная](docs/screenshots/mobile.png)](docs/screenshots/mobile.png) | [![Даты заезда](docs/screenshots/calendar.png)](docs/screenshots/calendar.png) | [![Карточка тура](docs/screenshots/mobile-tour.png)](docs/screenshots/mobile-tour.png) |
+
+</details>
+
+[Открыть все снимки интерфейса →](docs/GALLERY.md)
+
 **Для знакомства оставьте `TRAVEL_DEMO=1`.** Это 12 примерных программ с датами от первого запуска. Реальные брони у туроператоров, платежи и сообщения из деморежима не отправляются. Для тестов используйте вымышленные контакты. Стартовые цены, доступность, программы и фотографии служат иллюстрациями.
+
+<a id="quick-start"></a>
 
 ## Быстрый запуск через Docker Compose
 
