@@ -1,0 +1,1164 @@
+import os
+import hashlib
+import secrets
+import time
+import json
+import html
+import re
+from datetime import date
+import supply
+import matching
+import finance
+import jobs
+import documents
+import mini
+import seo
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
+from fastapi import FastAPI, Request, HTTPException, Response
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, ConfigDict, StrictBool
+from storage import BASE, DEMO, IMAGES, db, setup, hash_password, matches, valid_email
+from catalog import CATEGORIES
+import integrations as ext
+from io import BytesIO
+from PIL import Image, ImageOps
+from fastapi import Body
+
+
+@asynccontextmanager
+async def lifespan(app):
+    setup()
+    stop, worker = jobs.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.join(timeout=2)
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.mount("/static", StaticFiles(directory=BASE / "public"), name="static")
+COOKIE = os.getenv("TRAVEL_COOKIE_NAME", "mt_sid")
+if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", COOKIE):
+    raise RuntimeError("Проверьте имя cookie TRAVEL_COOKIE_NAME.")
+STATES = {
+    "new": ["contact", "confirmed", "cancelled"],
+    "contact": ["confirmed", "cancelled"],
+    "confirmed": ["completed", "cancelled"],
+    "cancelled": [],
+    "completed": [],
+}
+
+
+def fail(message, code=400):
+    raise HTTPException(code, message)
+
+
+def now():
+    return int(time.time())
+
+
+@app.middleware("http")
+async def guard(req: Request, next_call):
+    if req.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = req.headers.get("origin")
+        try:
+            bad_origin = (
+                origin
+                and urlparse(origin).netloc.lower()
+                != req.headers.get("host", "").lower()
+            )
+        except ValueError:
+            bad_origin = True
+        if req.url.path not in ("/api/telegram", "/api/yookassa") and (
+            req.headers.get("x-mango") != "1"
+            or bad_origin
+            or req.headers.get("sec-fetch-site") == "cross-site"
+        ):
+            return JSONResponse({"detail": "Запрос отклонён"}, 403)
+        max_bytes = (
+            4194304
+            if req.url.path == "/api/admin/photo"
+            else (4000000 if req.url.path == "/api/admin/feed" else 100000)
+        )
+        if (
+            not req.headers.get("content-length", "").isdigit()
+            or int(req.headers.get("content-length", "0")) > max_bytes
+        ):
+            return JSONResponse({"detail": "Слишком большой запрос"}, 413)
+    r = await next_call(req)
+    if not req.url.path.startswith("/static/"):
+        r.headers["Cache-Control"] = "no-store"
+    r.headers["Content-Security-Policy"] = (
+        "default-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'"
+    )
+    if req.url.path.startswith("/tour/") and map_tiles():
+        r.headers["Content-Security-Policy"] += (
+            "; img-src 'self' data: https://tile.openstreetmap.org"
+        )
+    if mini.enabled() and (
+        req.url.path in ("/mini", "/", "/catalog", "/account", "/favorites")
+        or req.url.path.startswith("/tour/")
+    ):
+        r.headers["Content-Security-Policy"] = (
+            r.headers["Content-Security-Policy"].replace(
+                "frame-ancestors 'none'",
+                "frame-ancestors 'self' https://web.telegram.org https://*.web.telegram.org",
+            )
+            + "; script-src 'self' https://telegram.org"
+        )
+    r.headers["Referrer-Policy"] = (
+        "strict-origin" if req.url.path.startswith("/tour/") else "no-referrer"
+    )
+    r.headers["X-Content-Type-Options"] = "nosniff"
+    return r
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(req, e):
+    return JSONResponse({"detail": "Проверьте заполнение и длину полей формы."}, 422)
+
+
+def limit(req, group, maximum, period=600):
+    key = group + ":" + hashlib.sha256(req.client.host.encode()).hexdigest()
+    with db(True) as c:
+        c.execute("DELETE FROM limits WHERE expires<=?", (now(),))
+        c.execute(
+            "INSERT INTO limits VALUES(?,?,1) ON CONFLICT(k) DO UPDATE SET n=n+1",
+            (key, now() + period),
+        )
+        n = c.execute("SELECT n FROM limits WHERE k=?", (key,)).fetchone()[0]
+    if n > maximum:
+        fail("Слишком много попыток. Повторите позже.", 429)
+
+
+def map_tiles():
+    return os.getenv("TRAVEL_MAP_TILES", "0") == "1"
+
+
+def session(req, c):
+    sid = hashlib.sha256(req.cookies.get(COOKIE, "").encode()).hexdigest()
+    s = c.execute(
+        """SELECT digest,user_id,email,role,telegram_id FROM sessions LEFT JOIN accounts ON user_id=accounts.id WHERE digest=? AND expires>?""",
+        (sid, now()),
+    ).fetchone()
+    return dict(s) if s else dict(digest=None, user_id=None, email=None, role=None)
+
+
+def issue(c, response, req, uid=None, ttl=2592000):
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    c.execute("INSERT INTO sessions VALUES(?,?,?)", (digest, uid, now() + ttl))
+    response.set_cookie(
+        COOKIE,
+        token,
+        max_age=ttl,
+        httponly=True,
+        secure=req.url.scheme == "https" or os.getenv("COOKIE_SECURE") == "1",
+        samesite="lax",
+        path="/",
+    )
+    return digest
+
+
+def staff_only(req, c):
+    s = session(req, c)
+    if s["role"] != "staff":
+        fail("Требуется вход сотрудника.", 403)
+    return s["user_id"]
+
+
+def get(c, query, *params):
+    row = c.execute(query, params).fetchone()
+    if not row:
+        fail("Запись не найдена.", 404)
+    return dict(row)
+
+
+def tours(c, all_rows=False):
+    used = supply.inventory(c)
+    rows = []
+    for row in c.execute(
+        "SELECT * FROM tours "
+        + ("" if all_rows else "WHERE active=1 ")
+        + "ORDER BY featured DESC,id"
+    ):
+        t = dict(row)
+        for field in ("dates", "rates", "points"):
+            t[field] = json.loads(t[field])
+        expired = supply.stale(t, now())
+        t["slots"] = {
+            d: max(0, supply.rate(t, d)["capacity"] - used.get((t["id"], d), 0))
+            for d in t["dates"]
+            if d >= date.today().isoformat() and not expired
+        }
+        if all_rows:
+            t["expired"] = expired
+        else:
+            for k in ("feed_key", "synced_at"):
+                t.pop(k)
+        if all_rows or t["slots"]:
+            rows.append(t)
+    return rows
+
+
+@app.get("/api/home")
+def home(request: Request):
+    with db() as c:
+        s = session(request, c)
+        saved = [
+            r[0]
+            for r in c.execute(
+                "SELECT tour_id FROM favorites WHERE user_id=?", (s["user_id"],)
+            )
+        ]
+        return dict(
+            tours=tours(c),
+            categories=CATEGORIES,
+            role=s["role"],
+            email="Telegram" if s.get("telegram_id") else s["email"],
+            telegram=bool(s.get("telegram_id")),
+            tiles=map_tiles(),
+            hold_minutes=supply.HOLD_MIN,
+            mini=mini.enabled(),
+            favorites=saved,
+            demo=DEMO,
+            today=date.today(),
+            ai=ext.ai_ready(),
+            payment=ext.pay_ready(),
+            self_receipt=os.getenv("YOO_RECEIPT_MODE") == "yookassa",
+            company=os.getenv("TRAVEL_OPERATOR", ""),
+            support=os.getenv("TRAVEL_SUPPORT", ""),
+        )
+
+
+class Payload(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Credentials(BaseModel):
+    email: str = Field(max_length=180)
+    password: str = Field(min_length=1, max_length=128)
+    signup: StrictBool = Field(default=False, alias="register")
+
+
+def transfer_guest(c, old, uid):
+    if old["digest"] and not old["user_id"]:
+        c.execute(
+            "UPDATE orders SET user_id=?,guest=NULL WHERE guest=? AND user_id IS NULL",
+            (uid, old["digest"]),
+        )
+    c.execute("DELETE FROM sessions WHERE digest=?", (old["digest"],))
+
+
+@app.post("/api/auth")
+def auth(d: Credentials, request: Request, response: Response):
+    limit(request, "auth", 20)
+    email = d.email.strip().lower()
+    if not valid_email(email) or email.endswith("@telegram.invalid"):
+        fail("Проверьте почту.")
+    with db() as c:
+        row = c.execute("SELECT * FROM accounts WHERE email=?", (email,)).fetchone()
+    if d.signup:
+        if len(d.password) < 10:
+            fail("Пароль должен содержать от 10 символов.")
+        if row:
+            fail("Этот адрес уже зарегистрирован.")
+        password = hash_password(d.password)
+    elif (
+        not matches(d.password, row["secret"] if row else "0" * 32 + ":" + "0" * 128)
+        or not row
+    ):
+        fail("Неверная почта или пароль.", 401)
+    with db(True) as c:
+        old = session(request, c)
+        if d.signup:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO accounts(email,secret,role) VALUES(?,?,'client')",
+                (email, password),
+            )
+            if cur.rowcount != 1:
+                fail("Этот адрес уже зарегистрирован.")
+            uid = cur.lastrowid
+        else:
+            if not c.execute(
+                "SELECT 1 FROM accounts WHERE id=? AND secret=?",
+                (row["id"], row["secret"]),
+            ).fetchone():
+                fail("Повторите вход.", 401)
+            uid = row["id"]
+        transfer_guest(c, old, uid)
+        issue(
+            c,
+            response,
+            request,
+            uid,
+            28800 if row and row["role"] == "staff" else 2592000,
+        )
+    return {"ok": True}
+
+
+@app.post("/api/logout")
+def logout(request: Request, response: Response):
+    with db(True) as c:
+        c.execute(
+            "DELETE FROM sessions WHERE digest=?", (session(request, c)["digest"],)
+        )
+    response.delete_cookie(COOKIE)
+    return {"ok": True}
+
+
+class Saved(Payload):
+    ids: list[int] = Field(max_length=500)
+
+
+@app.post("/api/favorites")
+def save(d: Saved, request: Request):
+    with db(True) as c:
+        uid = session(request, c)["user_id"]
+        if not uid:
+            fail("Требуется вход.", 401)
+        c.execute("DELETE FROM favorites WHERE user_id=?", (uid,))
+        for i in set(d.ids):
+            c.execute(
+                "INSERT INTO favorites SELECT ?,id FROM tours WHERE id=? AND active=1",
+                (uid, i),
+            )
+    return dict(ok=True)
+
+
+class Tour(Payload):
+    title: str = Field(min_length=3, max_length=96)
+    place: str = Field(min_length=2, max_length=60)
+    country: str = Field(min_length=2, max_length=60)
+    description: str = Field(min_length=10, max_length=3000)
+    image: str
+    category: str
+    nights: int = Field(ge=1, le=90)
+    price: int = Field(ge=1, le=10000000)
+    capacity: int = Field(ge=1, le=1000)
+    dates: list[date] = Field(max_length=150)
+    rates: dict[str, supply.Rate] = Field(default_factory=dict, max_length=150)
+    points: list[supply.Point] = Field(default_factory=list, max_length=60)
+    supplier: str = Field(default="", max_length=120)
+    feed_key: str = Field(default="", pattern=r"^[A-Za-z0-9._:-]{0,96}$")
+    program: str = Field(min_length=3, max_length=12000)
+    includes: str = Field(min_length=3, max_length=2500)
+    active: StrictBool
+    featured: StrictBool
+    version: int = 0
+
+
+@app.post("/api/admin/tours/{tour_id}")
+def edit(tour_id: int, d: Tour, request: Request):
+    with db(True) as c:
+        staff_only(request, c)
+        if (
+            d.image not in IMAGES
+            and not c.execute("SELECT 1 FROM media WHERE id=?", (d.image,)).fetchone()
+        ) or d.category not in CATEGORIES:
+            fail("Выберите фото и тип тура.")
+        dates = sorted({dt.isoformat() for dt in d.dates})
+        if not dates and not d.feed_key:
+            fail("Укажите дату.")
+        if set(d.rates) - set(dates):
+            fail("Укажите даты для всех тарифов.")
+        if d.feed_key and not d.supplier:
+            fail("Укажите поставщика.")
+        if (
+            d.feed_key
+            and c.execute(
+                "SELECT 1 FROM tours WHERE feed_key=? AND id<>?", (d.feed_key, tour_id)
+            ).fetchone()
+        ):
+            fail("Код прайса уже связан с другим туром.", 409)
+        if d.active and not d.feed_key and dates[-1] < date.today().isoformat():
+            fail("Добавьте будущую дату для публикации.")
+        data = d.model_dump(exclude={"version"})
+        data["dates"] = json.dumps(dates)
+        for k in ["rates", "points"]:
+            data[k] = json.dumps(data[k], ensure_ascii=False)
+        if not tour_id:
+            cur = c.execute(
+                f"INSERT INTO tours({','.join(data)}) VALUES({','.join('?' for k in data)})",
+                list(data.values()),
+            )
+            return dict(id=cur.lastrowid)
+        old = get(c, "SELECT * FROM tours WHERE id=?", tour_id)
+        if old["version"] != d.version:
+            fail("Тур уже изменён. Обновите страницу.", 409)
+        source_changed = old["supplier"] != d.supplier or old["feed_key"] != d.feed_key
+        if (
+            source_changed
+            and c.execute(
+                "SELECT 1 FROM orders WHERE tour_id=? AND state IN ('new','contact','confirmed')",
+                (tour_id,),
+            ).fetchone()
+        ):
+            fail(
+                "Есть открытые заявки. Нельзя менять поставщика или код прайса.",
+                409,
+            )
+        if d.feed_key and not source_changed:
+            if (
+                json.loads(old["dates"]) != dates
+                or json.loads(old["rates"]) != d.model_dump()["rates"]
+            ):
+                fail("Для связанного тура даты и тарифы обновляет поставщик.", 409)
+        else:
+            data["synced_at"] = 0
+        for (i, day), n in supply.inventory(c).items():
+            if (
+                tour_id == i
+                and day >= date.today().isoformat()
+                and not d.feed_key
+                and (day not in dates or n > supply.rate(data, day)["capacity"])
+            ):
+                fail(
+                    "Есть брони или резервы на "
+                    + day
+                    + ". Сохраните дату и достаточное количество мест.",
+                    409,
+                )
+        c.execute(
+            "UPDATE tours SET "
+            + ",".join(k + "=?" for k in data)
+            + ",version=version+1 WHERE id=?",
+            [*data.values(), tour_id],
+        )
+    return dict(id=tour_id)
+
+
+class Booking(Payload):
+    tour_id: int
+    version: int
+    start: date
+    people: int = Field(ge=1, le=12)
+    name: str = Field(min_length=2, max_length=90)
+    phone: str = Field(min_length=7, max_length=28)
+    email: str = Field(max_length=180, default="")
+    message: str = Field(max_length=1000, default="")
+    reserve: StrictBool = False
+    ages: list[int] = Field(default_factory=list, max_length=11)
+    consent: StrictBool
+    key: str = Field(pattern=r"^[a-zA-Z0-9-]{16,64}$")
+
+
+def owner(s, o):
+    return bool(
+        (s["user_id"] and s["user_id"] == o["user_id"])
+        or (s["digest"] and s["digest"] == o["guest"])
+    )
+
+
+def same_request(d, row):
+    # Only compare immutable details, including the original hold request.
+    # A later confirmation, extension or cancellation changes hold_until.
+    return (
+        all(
+            row[k] == getattr(d, k)
+            for k in ("tour_id", "people", "name", "phone", "email", "message")
+        )
+        and row["start"] == d.start.isoformat()
+        and json.loads(row["ages"]) == d.ages
+        and row["quoted_version"] in (None, d.version)
+        and row["requested_reserve"] in (None, d.reserve)
+    )
+
+
+@app.post("/api/orders")
+def create(d: Booking, request: Request, response: Response):
+    limit(request, "booking", 20)
+    if not d.consent:
+        fail("Подтвердите согласие на обработку данных.")
+    if (
+        not re.fullmatch(r"\+?[\d() -]+", d.phone)
+        or not 7 <= len(re.sub(r"\D", "", d.phone)) <= 15
+    ):
+        fail("Проверьте номер телефона.")
+    if d.email and not valid_email(d.email):
+        fail("Проверьте адрес почты.")
+    with db(True) as c:
+        s = session(request, c)
+        duplicate = c.execute(
+            "SELECT * FROM orders WHERE request_key=?", (d.key,)
+        ).fetchone()
+        if duplicate:
+            if not owner(s, duplicate):
+                fail("Проверьте список отправленных заявок.", 409)
+            if not same_request(d, duplicate):
+                fail(
+                    "Форма изменилась после отправки. Проверьте предыдущую заявку в кабинете.",
+                    409,
+                )
+            return dict(code=duplicate["code"], hold_until=duplicate["hold_until"])
+        t = get(c, "SELECT * FROM tours WHERE id=? AND active=1", d.tour_id)
+        if d.version != t["version"]:
+            fail("Условия тура изменились. Обновите страницу.", 409)
+        start = d.start.isoformat()
+        if d.start < date.today() or start not in json.loads(t["dates"]):
+            fail("Выберите актуальную дату.")
+        if supply.stale(t, now()):
+            fail("Прайс поставщика устарел.", 409)
+        if len(d.ages) >= d.people or any(not 0 <= a <= 17 for a in d.ages):
+            fail("Проверьте возраст детей и число взрослых.")
+        tariff = supply.rate(t, start)
+        if (
+            supply.inventory(c).get((d.tour_id, start), 0) + d.people
+            > tariff["capacity"]
+        ):
+            fail("На эту дату не хватает мест.", 409)
+        guest = None if s["user_id"] else s["digest"] or issue(c, response, request)
+        code = "MT-" + secrets.token_hex(5).upper()
+        stamp = now()
+        cur = c.execute(
+            """INSERT INTO orders
+   (code,created,updated,user_id,guest,request_key,tour_id,title,route,program,includes,nights,start,people,total,name,phone,email,message,consent_at)
+   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (
+                code,
+                stamp,
+                stamp,
+                s["user_id"],
+                guest,
+                d.key,
+                d.tour_id,
+                t["title"],
+                t["country"] + " · " + t["place"],
+                t["program"],
+                t["includes"],
+                t["nights"],
+                start,
+                d.people,
+                d.people * tariff["price"],
+                d.name,
+                d.phone,
+                d.email,
+                d.message,
+                stamp,
+            ),
+        )
+        c.execute(
+            "INSERT INTO history(order_id,stamp,state) VALUES(?,?,'new')",
+            (cur.lastrowid, stamp),
+        )
+        until = stamp + 60 * supply.HOLD_MIN if d.reserve and not t["supplier"] else 0
+        c.execute(
+            """UPDATE orders SET supplier=?,hold_until=?,ages=?,quoted_version=?,consent_version='0.2',
+           seller=?,support=?,requested_reserve=? WHERE id=?""",
+            (
+                t["supplier"],
+                until,
+                json.dumps(d.ages),
+                t["version"],
+                os.getenv("TRAVEL_OPERATOR", ""),
+                os.getenv("TRAVEL_SUPPORT", ""),
+                int(d.reserve),
+                cur.lastrowid,
+            ),
+        )
+        jobs.enqueue(c, code, stamp)
+    return dict(code=code, hold_until=until)
+
+
+VIEW = "code,created,updated,tour_id,title,route,program,includes,nights,start,people,total,state,paid,version,hold_until,supplier,refunded,fiscal,ages"
+
+
+@app.get("/api/mine")
+def mine(request: Request):
+    with db() as c:
+        s = session(request, c)
+        rows = c.execute(
+            f"SELECT {VIEW} FROM orders WHERE user_id=? OR guest=? ORDER BY id DESC",
+            (s["user_id"], s["digest"]),
+        )
+        return [dict(o) for o in rows]
+
+
+@app.get("/api/admin")
+def admin(request: Request):
+    with db() as c:
+        staff_only(request, c)
+        orders = [
+            dict(o)
+            for o in c.execute(
+                f"SELECT {VIEW},name,phone,email,message,memo,manager,follow_up,cost,expense,reference,consent_version,pay_key IS NOT NULL AS paying FROM orders ORDER BY id DESC"
+            )
+        ]
+        return dict(
+            orders=orders,
+            workers=jobs.report(c),
+            samo=supply.samo_enabled(),
+            feed=bool(not DEMO and os.getenv("TRAVEL_FEED_URL")),
+            refunds=[
+                dict(r)
+                for r in c.execute(
+                    "SELECT code,amount,status,note,created,fiscal FROM refunds ORDER BY created DESC"
+                )
+            ],
+            activity=[
+                dict(r)
+                for r in c.execute(
+                    "SELECT code,stamp,detail FROM activity ORDER BY id DESC LIMIT 250"
+                )
+            ],
+            contacts=[
+                r[0]
+                for r in c.execute(
+                    "SELECT email FROM accounts WHERE role='staff' ORDER BY email"
+                )
+            ],
+            tours=tours(c, True),
+            images=[r[0] for r in c.execute("SELECT id FROM media ORDER BY rowid DESC")]
+            + IMAGES,
+        )
+
+
+class Change(Payload):
+    version: int
+    state: str
+    memo: str = Field(default="", max_length=3000)
+    manager: str = Field(default="", max_length=180)
+    follow_up: int | None = Field(default=None, ge=0, le=4102444800)
+    cost: int | None = Field(default=None, ge=0, le=500000000)
+    expense: int = Field(default=0, ge=0, le=500000000)
+    reference: str = Field(default="", max_length=100)
+    reserve: StrictBool = False
+
+
+@app.post("/api/orders/{code}/change")
+def change(code: str, d: Change, request: Request):
+    with db(True) as c:
+        s = session(request, c)
+        o = get(c, "SELECT * FROM orders WHERE code=?", code)
+        employee = s["role"] == "staff"
+        if not employee and not (
+            owner(s, o) and d.state == "cancelled" and o["state"] in ("new", "contact")
+        ):
+            fail("Недостаточно прав.", 403)
+        if d.version != o["version"]:
+            fail("Заявка уже изменена. Обновите список.", 409)
+        fields = (
+            d.model_dump(
+                include={
+                    "manager",
+                    "follow_up",
+                    "cost",
+                    "expense",
+                    "reference",
+                    "memo",
+                },
+                exclude_unset=True,
+            )
+            if employee
+            else {}
+        )
+        if (
+            fields.get("manager")
+            and not c.execute(
+                "SELECT 1 FROM accounts WHERE email=? AND role='staff'", (d.manager,)
+            ).fetchone()
+        ):
+            fail("Менеджер не найден.")
+        reference = fields.get("reference", o["reference"])
+        if o["state"] in ("confirmed", "completed") and o["reference"] != reference:
+            fail("Нельзя изменить номер подтверждённой брони.", 409)
+        if d.state != o["state"]:
+            if d.state not in STATES[o["state"]]:
+                fail("Недопустимый переход.")
+            if (
+                o["pay_key"]
+                and (
+                    not o["paid"]
+                    or (d.state == "cancelled" and o["refunded"] < o["total"])
+                )
+                or finance.unsettled(c, code)
+            ):
+                fail("Сначала завершите сверку или возврат платежа.", 409)
+            if d.state == "confirmed" and o["supplier"] and not reference:
+                fail("Требуется номер брони от поставщика.", 409)
+            if d.state == "completed" and o["refunded"] == o["total"]:
+                fail("Сумма возвращена. Отмените бронь.", 409)
+        if d.reserve and (
+            not employee or d.state not in ("new", "contact") or o["supplier"]
+        ):
+            fail("Резерв доступен сотруднику для открытой заявки на собственный тур.")
+        if (d.state == "confirmed" and o["state"] != d.state) or d.reserve:
+            t = get(c, "SELECT * FROM tours WHERE id=?", o["tour_id"])
+            if (
+                o["start"] < date.today().isoformat()
+                or o["start"] not in json.loads(t["dates"])
+                or not t["active"]
+                or supply.stale(t, now())
+            ):
+                fail("Заезд недоступен или устарел.", 409)
+            rate = supply.rate(t, o["start"])
+            if rate["price"] * o["people"] != o["total"]:
+                fail(
+                    "Цена изменилась. Получите новую заявку с согласованной суммой.",
+                    409,
+                )
+            if (
+                supply.inventory(c, o["id"]).get((o["tour_id"], o["start"]), 0)
+                + o["people"]
+                > rate["capacity"]
+            ):
+                fail("Недостаточно мест. Проверьте другие брони.", 409)
+        if d.state != o["state"]:
+            c.execute(
+                "INSERT INTO history(order_id,actor,stamp,state) VALUES(?,?,?,?)",
+                (o["id"], s["user_id"], now(), d.state),
+            )
+        if d.reserve:
+            fields["hold_until"] = now() + supply.HOLD_MIN * 60
+        if d.state not in ("new", "contact"):
+            fields["hold_until"] = 0
+        names = {
+            "manager": "ответственный",
+            "reference": "номер поставщика",
+            "expense": "расходы",
+            "cost": "себестоимость",
+            "memo": "заметка",
+            "follow_up": "следующий контакт",
+            "hold_until": "резерв",
+        }
+        changed = [names[k] for k, v in fields.items() if o[k] != v]
+        if changed:
+            c.execute(
+                "INSERT INTO activity(code,actor,stamp,detail) VALUES(?,?,?,?)",
+                (code, s["user_id"], now(), "Изменены поля — " + ", ".join(changed)),
+            )
+        fields.update(state=d.state, updated=now())
+        c.execute(
+            "UPDATE orders SET "
+            + ",".join(k + "=?" for k in fields)
+            + ",version=version+1 WHERE id=?",
+            [*fields.values(), o["id"]],
+        )
+    return dict(ok=True)
+
+
+@app.get("/api/admin/history/{code}")
+def history(code: str, request: Request):
+    with db() as c:
+        staff_only(request, c)
+        return [
+            dict(r)
+            for r in c.execute(
+                """SELECT h.stamp,h.state,a.email FROM history h JOIN orders o ON o.id=h.order_id LEFT JOIN accounts a ON a.id=h.actor AND a.role='staff' WHERE o.code=? ORDER BY h.id""",
+                (code,),
+            )
+        ]
+
+
+@app.post("/api/orders/{code}/payment")
+def payment(code: str, request: Request):
+    return process_payment(code, request, check_only=False)
+
+
+@app.post("/api/orders/{code}/payment/check")
+def check_payment(code: str, request: Request):
+    return process_payment(code, request, check_only=True)
+
+
+def process_payment(code, request, *, check_only):
+    if not ext.pay_ready():
+        fail("Оплата не настроена.", 503)
+    limit(request, "payment", 35)
+    with db(True) as c:
+        s = session(request, c)
+        order = get(c, "SELECT * FROM orders WHERE code=?", code)
+        if not owner(s, order) and not (s["role"] == "staff" and order["pay_key"]):
+            fail("Недостаточно прав.", 403)
+        if order["paid"]:
+            return {"paid": True}
+        # Returning from checkout (even via a stale URL) must never initiate a charge.
+        if check_only and not order["payment"]:
+            return {
+                "paid": False,
+                "status": "unknown" if order["pay_key"] else "inactive",
+            }
+        if order["state"] != "confirmed":
+            fail("Ожидайте подтверждения.")
+        if not order["pay_key"]:
+            order["pay_key"] = secrets.token_hex(16)
+            order["payment_started"] = now()
+            receipt = finance.receipt(order, order["total"]) if not DEMO else None
+            order["receipt_data"] = json.dumps(receipt) if receipt else None
+            c.execute(
+                "UPDATE orders SET pay_key=?,payment_started=?,receipt_data=? WHERE code=?",
+                (
+                    order["pay_key"],
+                    order["payment_started"],
+                    order["receipt_data"],
+                    code,
+                ),
+            )
+    result = finance.reconcile(order)
+    if not owner(s, order):
+        result.pop("url", None)
+    return result
+
+
+@app.post("/api/yookassa")
+def hook(request: Request, update: dict):
+    limit(request, "pay-hook", 300, 60)
+    obj = update.get("object")
+    if not isinstance(obj, dict):
+        fail("Нет объекта.")
+    return finance.webhook(update.get("event"), obj.get("id"))
+
+
+class Refund(Payload):
+    amount: int = Field(gt=0, le=120000000)
+    note: str = Field(min_length=3, max_length=150)
+    version: int
+
+
+@app.post("/api/admin/refund/{code}")
+def refund(request: Request, code: str, d: Refund):
+    with db() as c:
+        uid = staff_only(request, c)
+    if not ext.pay_ready():
+        fail("Оплата не настроена.", 503)
+    return finance.begin_refund(code, d.amount, d.note, d.version, uid)
+
+
+@app.post("/api/admin/refund/{code}/check")
+def check_refund(request: Request, code: str):
+    with db() as c:
+        staff_only(request, c)
+        r = finance.unsettled(c, code)
+    if not r or not ext.pay_ready():
+        fail("Возврат недоступен.")
+    return finance.reconcile_refund(r["key"])
+
+
+class Prompt(Payload):
+    query: str = Field(min_length=2, max_length=500)
+    draft: StrictBool = False
+
+
+@app.post("/api/assistant")
+def assistant(d: Prompt, request: Request):
+    if not ext.ai_ready():
+        fail("ИИ не подключён.", 503)
+    limit(request, "ai", 10, 3600)
+    with db() as c:
+        if d.draft:
+            staff_only(request, c)
+            data = d.query
+            task = "Составь небольшой черновик описания тура по указанным деталям. Только текст для каталога."
+        else:
+            available = matching.ranked(tours(c), d.query, strict=False)
+            data = {
+                "пожелания": d.query,
+                "каталог": [
+                    {
+                        k: t[k]
+                        for k in (
+                            "title",
+                            "country",
+                            "place",
+                            "price",
+                            "nights",
+                            "program",
+                        )
+                    }
+                    for t in available
+                ][:35],
+            }
+            task = "Подбери до трёх туров только из каталога. Указана минимальная цена за человека. Состав уточняется в программе. Предложи маршрут на основе одной из программ."
+    try:
+        return {"text": ext.generate(task, data)}
+    except Exception:
+        fail("Сервис ИИ не ответил. Попробуйте позже.", 502)
+
+
+@app.get("/health")
+def health():
+    with db() as c:
+        c.execute("SELECT id FROM tours LIMIT 1")
+    return {"status": "ok"}
+
+
+@app.get("/sw.js")
+def sw():
+    return FileResponse(BASE / "public/sw.js", media_type="text/javascript")
+
+
+@app.get("/robots.txt")
+def robots():
+    return Response(
+        "User-agent: *\n"
+        + (
+            "Disallow: /\n"
+            if DEMO
+            else "Disallow: /admin\nDisallow: /account\nDisallow: /api/\nDisallow: /mini\nDisallow: /favorites\n"
+            + ("Sitemap: " + seo.origin() + "/sitemap.xml\n" if seo.origin() else "")
+        ),
+        media_type="text/plain",
+    )
+
+
+@app.get("/sitemap.xml")
+def sitemap():
+    if not seo.origin():
+        fail("Карта сайта не опубликована.", 404)
+    with db() as c:
+        return Response(seo.sitemap(tours(c)), media_type="application/xml")
+
+
+@app.get("/mini")
+@app.get("/")
+@app.get("/catalog")
+@app.get("/account")
+@app.get("/admin")
+@app.get("/favorites")
+@app.get("/tour/{tid}")
+def site(request: Request, tid: int | None = None):
+    title = "Mango Travel — каталог путешествий"
+    desc = "Подберите тур по направлению, датам, длительности и стоимости. Программы по дням и заявка онлайн."
+    cover = "phi-phi"
+    if tid is not None:
+        with db() as c:
+            t = get(c, "SELECT * FROM tours WHERE id=? AND active=1", tid)
+        title = t["title"] + " — Mango Travel"
+        desc = t["description"][:185]
+        cover = t["image"]
+    if cover.startswith("upload-"):
+        cover_url = "/media/" + cover
+    else:
+        cover_url = "/static/img/" + cover + ".webp"
+    path = request.url.path
+    items = []
+    if path in ("/", "/catalog") or tid is not None:
+        with db() as c:
+            items = [t for t in tours(c) if tid is None or t["id"] == tid]
+    meta, content = seo.fallback(items, tid, path)
+    if path == "/mini" and mini.enabled():
+        meta += '<script src="https://telegram.org/js/telegram-web-app.js"></script>'
+    values = dict(
+        title=html.escape(title),
+        desc=html.escape(desc),
+        image=html.escape(seo.origin() + cover_url),
+        meta=meta,
+        content=content,
+    )
+    page = re.sub(
+        r"{{(image|title|desc|meta|content)}}",
+        lambda m: values[m[1]],
+        (BASE / "index.html").read_text(),
+    )
+    return HTMLResponse(page)
+
+
+@app.get("/media/{key}")
+def image(key: str):
+    with db() as c:
+        row = get(c, "SELECT content FROM media WHERE id=?", key)
+    return Response(row["content"], media_type="image/webp")
+
+
+@app.post("/api/admin/photo")
+def upload(request: Request, raw: bytes = Body(media_type="application/octet-stream")):
+    with db() as c:
+        staff_only(request, c)
+    try:
+        with Image.open(BytesIO(raw), formats=["JPEG", "WEBP", "PNG"]) as im:
+            if (
+                im.width * im.height > 16000000
+                or min(im.size) < 180
+                or getattr(im, "is_animated", False)
+            ):
+                fail("Нужна фотография от 180 пикселей, до 16 мегапикселей.")
+            im.thumbnail((1600, 1600))
+            pic = ImageOps.exif_transpose(im).convert("RGB")
+            pic.info.clear()
+            buf = BytesIO()
+            pic.save(buf, "WEBP", quality=84)
+    except HTTPException:
+        raise
+    except Exception:
+        fail("Ожидается фотография JPEG, PNG или WebP.")
+    binary = buf.getvalue()
+    name = "upload-" + hashlib.sha256(binary).hexdigest()[:32]
+    with db(True) as c:
+        staff_only(request, c)
+        c.execute("INSERT OR IGNORE INTO media VALUES(?,?)", (name, binary))
+    return dict(image=name)
+
+
+@app.post("/api/telegram")
+def telegram(request: Request, update: dict):
+    token = os.getenv("TG_WEBHOOK_SECRET", "")
+    if (
+        DEMO
+        or len(token) < 24
+        or not os.getenv("TG_BOT_TOKEN")
+        or not os.getenv("TRAVEL_ORIGIN", "").startswith("https://")
+    ):
+        fail("Сервис отключён.", 404)
+    if not secrets.compare_digest(
+        request.headers.get("X-Telegram-Bot-Api-Secret-Token", "").encode(),
+        token.encode(),
+    ):
+        fail("Доступ запрещён.", 403)
+    message = update.get("message")
+    if not isinstance(message, dict):
+        return dict(ok=True)
+    chat = message.get("chat")
+    if (
+        not isinstance(chat, dict)
+        or chat.get("type") != "private"
+        or type(chat.get("id")) is not int
+        or not isinstance(message.get("text"), str)
+        or not message["text"].strip()
+        or type(update.get("update_id")) is not int
+    ):
+        return dict(ok=True)
+    text = message["text"].strip().lower()
+    if text in ["/start", "/help", "/tours"]:
+        text = ""
+    key = "tg:" + str(update["update_id"])
+    with db(True) as c:
+        c.execute("DELETE FROM limits WHERE expires<=?", (now(),))
+        if not c.execute(
+            "INSERT OR IGNORE INTO limits VALUES(?,?,1)", (key, now() + 86400)
+        ).rowcount:
+            return dict(ok=True)
+        results = [
+            t
+            for t in tours(c)
+            if any(t["slots"].values())
+            and text in (t["country"] + " " + t["place"] + " " + t["title"]).lower()
+        ][:5]
+    for tour in results:
+        tour["price"] = min(
+            supply.rate(tour, d)["price"] for d, n in tour["slots"].items() if n
+        )
+    if not ext.bot_reply(chat["id"], results):
+        with db(True) as c:
+            c.execute("DELETE FROM limits WHERE k=?", (key,))
+        fail("Попробуйте позже.", 503)
+    return dict(ok=True)
+
+
+class InitData(Payload):
+    raw: str = Field(max_length=8192, min_length=1)
+
+
+@app.post("/api/mini")
+def mini_session(request: Request, response: Response, d: InitData):
+    if not mini.enabled():
+        fail("Mini App отключено.", 404)
+    limit(request, "mini", 40)
+    with db(True) as c:
+        old = session(request, c)
+        if old["role"] and not old.get("telegram_id"):
+            fail("Сначала выйдите из текущей учётной записи.", 409)
+        uid = mini.account(c, d.raw)
+        transfer_guest(c, old, uid)
+        issue(c, response, request, uid, 86400)
+    return dict(ok=True)
+
+
+@app.post("/api/admin/samo")
+def search_partner(request: Request, d: supply.SamoQuery):
+    with db() as c:
+        staff_only(request, c)
+    if not supply.samo_enabled():
+        fail("САМО-тур не настроен.", 503)
+    limit(request, "samo", 30)
+    try:
+        return supply.search_samo(d)
+    except Exception:
+        fail(
+            "Поставщик не вернул список. Проверьте коды страны, валюты и города, даты и настройки.",
+            502,
+        )
+
+
+@app.post("/api/admin/feed")
+def import_offers(request: Request, d: supply.Feed):
+    with db() as c:
+        staff_only(request, c)
+    try:
+        return supply.apply_feed(d)
+    except ValueError as err:
+        fail(str(err), 409)
+
+
+@app.post("/api/admin/jobs/{name}")
+def trigger(request: Request, name: str):
+    with db() as c:
+        staff_only(request, c)
+    if name not in jobs.schedule():
+        fail("Задача отключена.", 404)
+    limit(request, "manual-job", 12)
+    try:
+        result = jobs.run(name, force=True)
+    except Exception:
+        fail("Не удалось выполнить задачу. Проверьте настройки.", 502)
+    if not result:
+        fail("Задача уже выполняется.", 409)
+    return result
+
+
+@app.post("/api/admin/retry/{item}")
+def retry(request: Request, item: int):
+    with db(True) as c:
+        staff_only(request, c)
+        if not c.execute(
+            "UPDATE deliveries SET due=?,attempts=0 WHERE id=? AND sent IS NULL AND due IS NULL",
+            (now(), item),
+        ).rowcount:
+            fail("Запись не найдена.", 404)
+    return dict(ok=True)
+
+
+@app.get("/api/orders/{code}/file/{kind}")
+def document(request: Request, code: str, kind: str):
+    with db() as c:
+        o = get(c, "SELECT * FROM orders WHERE code=?", code)
+        s = session(request, c)
+        if not owner(s, o) and s["role"] != "staff":
+            fail("Недостаточно прав.", 403)
+        if kind not in ("contract", "voucher", "calendar"):
+            fail("Файл не найден.", 404)
+        if o["state"] not in ("completed", "confirmed") and not (
+            kind == "contract" and s["role"] == "staff" and o["state"] != "cancelled"
+        ):
+            fail("Сначала подтвердите бронь.", 409)
+    cal = kind == "calendar"
+    payload = documents.calendar(o) if cal else documents.pdf(o, kind)
+    name = code + "-" + kind + (".ics" if cal else ".pdf")
+    return Response(
+        payload,
+        media_type="text/calendar" if cal else "application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+class Preferences(Payload):
+    query: str = Field(default="", max_length=80)
+    category: str = Field(default="", max_length=80)
+    start: str = Field(default="", max_length=10)
+    people: int = Field(default=1, ge=1, le=12)
+    budget: int = Field(default=0, ge=0, le=10000000)
+    min_nights: int = Field(default=1, ge=1, le=90)
+
+
+@app.post("/api/recommend")
+def recommend(request: Request, d: Preferences):
+    limit(request, "match", 60, 60)
+    with db() as c:
+        catalog = tours(c)
+    fields = ("id", "title", "country", "nights", "price", "best_date", "score")
+    return [
+        {k: t[k] for k in fields}
+        for t in matching.ranked(catalog, **d.model_dump())[:5]
+    ]

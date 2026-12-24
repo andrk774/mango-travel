@@ -1,0 +1,211 @@
+"""Rates in whole RUB per person, availability is a total allotment per departure."""
+
+import json
+import os
+import time
+from datetime import date
+from urllib.parse import urlsplit
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from storage import db, DEMO
+
+TTL = max(60, int(os.getenv("FEED_TTL", "3600")))
+HOLD_MIN = max(1, min(120, int(os.getenv("HOLD_MINUTES", "20"))))
+
+
+class Exact(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", str_strip_whitespace=True, allow_inf_nan=False
+    )
+
+
+class Rate(Exact):
+    price: int = Field(gt=0, le=10000000, strict=True)
+    capacity: int = Field(ge=0, le=1000, strict=True)
+
+
+class Point(Exact):
+    label: str = Field(min_length=1, max_length=90)
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class Offer(Exact):
+    key: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,96}$")
+    rates: dict[str, Rate] = Field(max_length=150)
+
+    @field_validator("rates")
+    @classmethod
+    def checked(cls, rates):
+        if any(date.fromisoformat(d).isoformat() != d for d in rates):
+            raise ValueError("Invalid departure")
+        return rates
+
+
+class Feed(Exact):
+    generated_at: int = Field(gt=0, strict=True)
+    offers: list[Offer] = Field(min_length=1, max_length=500)
+    currency: str = Field(pattern="^RUB$")
+
+
+def rate(t, day):
+    rates = t["rates"]
+    if isinstance(rates, str):
+        rates = json.loads(rates)
+    return rates.get(day, dict(price=t["price"], capacity=t["capacity"]))
+
+
+def stale(t, now):
+    return bool(t["feed_key"] and t["synced_at"] + TTL <= now)
+
+
+def inventory(c, exclude=0):
+    return {
+        (r[0], r[1]): r[2]
+        for r in c.execute(
+            """SELECT tour_id,start,sum(people) FROM orders WHERE id<>? AND
+ (state IN ('confirmed','completed') OR (state IN ('new','contact') AND hold_until>?))
+ GROUP BY tour_id,start""",
+            (exclude, int(time.time())),
+        )
+    }
+
+
+def apply_feed(feed):
+    now = int(time.time())
+    if not now - TTL < feed.generated_at <= now + 60:
+        raise ValueError("Проверьте время формирования прайса.")
+    mapping = {e.key: e for e in feed.offers}
+    if len(mapping) != len(feed.offers):
+        raise ValueError("Повтор кода в прайсе.")
+    changed = 0
+    with db(True) as c:
+        bound = {
+            t["feed_key"]: dict(t)
+            for t in c.execute("SELECT * FROM tours WHERE feed_key<>''")
+        }
+        if not bound.keys() & mapping.keys():
+            raise ValueError("Нет совпадений с кодами туров.")
+        for key, e in mapping.items():
+            if key not in bound:
+                continue
+            t = bound[key]
+            rates = {d: r.model_dump() for d, r in e.rates.items()}
+            if feed.generated_at < t["synced_at"] or (
+                feed.generated_at == t["synced_at"] and json.loads(t["rates"]) != rates
+            ):
+                raise ValueError(
+                    "Уже получен более свежий или другой прайс за это время."
+                )
+            # A complete snapshot per product. A missing date closes new sales, existing orders stay intact.
+            dirty = json.loads(t["rates"]) != rates or json.loads(t["dates"]) != sorted(
+                rates
+            )
+            c.execute(
+                "UPDATE tours SET rates=?,dates=?,synced_at=?,version=version+? WHERE id=?",
+                (
+                    json.dumps(rates),
+                    json.dumps(sorted(rates)),
+                    feed.generated_at,
+                    int(dirty),
+                    t["id"],
+                ),
+            )
+            changed += int(dirty)
+    return {
+        "changed": changed,
+        "matched": len(bound.keys() & mapping.keys()),
+        "unknown": len(mapping.keys() - bound.keys()),
+    }
+
+
+def load_json(url, token="", params=None):
+    u = urlsplit(url)
+    if u.scheme != "https" or not u.hostname or u.username or u.password or u.fragment:
+        raise ValueError()
+    headers = {"Authorization": "Bearer " + token} if token else {}
+    body = bytearray()
+    with httpx.stream(
+        "GET", url, params=params, headers=headers, timeout=12, follow_redirects=False
+    ) as response:
+        response.raise_for_status()
+        for piece in response.iter_bytes(65536):
+            body.extend(piece)
+            if len(body) > 4000000:
+                raise ValueError()
+    return json.loads(body)
+
+
+def sync():
+    if DEMO:
+        raise ValueError()
+    f = load_json(os.environ["TRAVEL_FEED_URL"], os.getenv("TRAVEL_FEED_TOKEN"))
+    return apply_feed(Feed.model_validate(f))
+
+
+class SamoQuery(Exact):
+    country: int = Field(gt=0)
+    origin: int = Field(gt=0)
+    start: date
+    nights: int = Field(ge=1, le=90)
+    adults: int = Field(ge=1, le=10)
+    ages: list[int] = Field(default_factory=list, max_length=3)
+
+    @field_validator("ages")
+    @classmethod
+    def check_ages(cls, v):
+        if any(not 0 <= n <= 17 for n in v):
+            raise ValueError()
+        return v
+
+
+def samo_enabled():
+    return bool(not DEMO and os.getenv("SAMO_API_URL") and os.getenv("SAMO_TOKEN"))
+
+
+def search_samo(q):
+    # Read-only. No logging of query strings (OAuth token in the vendor protocol).
+    if not samo_enabled() or q.start < date.today():
+        raise ValueError()
+    d = q.start.strftime("%Y%m%d")
+    args = dict(
+        samo_action="api",
+        version="1.0",
+        oauth_token=os.environ["SAMO_TOKEN"],
+        type="json",
+        action="SearchTour_PRICES",
+        STATEINC=q.country,
+        TOWNFROMINC=q.origin,
+        CHECKIN_BEG=d,
+        CHECKIN_END=d,
+        NIGHTS_FROM=q.nights,
+        NIGHTS_TILL=q.nights,
+        ADULT=q.adults,
+        CHILD=len(q.ages),
+        CURRENCYINC=os.getenv("SAMO_CURRENCY_ID", "1"),
+        PAGE=1,
+    )
+    if q.ages:
+        args["AGES"] = ",".join(map(str, q.ages))
+    raw = load_json(os.environ["SAMO_API_URL"], params=args)["SearchTour_PRICES"]
+    if isinstance(raw, dict):
+        raw = raw["prices"]
+    if not isinstance(raw, list):
+        raise ValueError()
+    fields = [
+        "id",
+        "tour",
+        "town",
+        "hotel",
+        "meal",
+        "room",
+        "checkIn",
+        "nights",
+        "price",
+        "currency",
+        "convertedPrice",
+        "bron",
+        "adult",
+        "child",
+    ]
+    return [{k: str(item.get(k, "") or "")[:300] for k in fields} for item in raw[:50]]

@@ -1,0 +1,8 @@
+*
+!*.py
+!index.html
+!public/
+!public/**
+!licenses/
+!licenses/**
+!requirements.txt

@@ -1,0 +1,26 @@
+name: mango-travel
+services:
+  web:
+    image: mango-travel:0.2.1
+    build: .
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TRAVEL_DEMO: "${TRAVEL_DEMO:-1}"
+      TRAVEL_DB: /app/data/travel-${TRAVEL_DEMO:-1}.db
+      TRAVEL_BACKUP_DIR: /app/backups
+    ports:
+      - "127.0.0.1:${TRAVEL_PORT:-8312}:8312"
+    volumes:
+      - travel_data:/app/data
+      - travel_backups:/app/backups
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+volumes:
+  travel_data:
+  travel_backups:
