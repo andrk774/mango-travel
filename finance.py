@@ -136,9 +136,17 @@ def reconcile(o):
 
 
 def begin_refund(code, amount, note, version, uid):
+    if ext.backend() != "yookassa":
+        conflict("Учебный счёт не поддерживает возврат.")
     with db(True) as c:
         o = c.execute("SELECT * FROM orders WHERE code=?", (code,)).fetchone()
-        if not o or o["version"] != version or not o["paid"] or not o["payment"]:
+        if (
+            not o
+            or (o["pay_key"] or "").startswith("travel-")
+            or o["version"] != version
+            or not o["paid"]
+            or not o["payment"]
+        ):
             conflict("Обновите оплаченную заявку.")
         if unsettled(c, code):
             conflict("Сначала завершите предыдущий возврат.")
@@ -164,6 +172,8 @@ def begin_refund(code, amount, note, version, uid):
 
 
 def reconcile_refund(key):
+    if ext.backend() != "yookassa":
+        conflict("Возврат недоступен.")
     with db() as c:
         row = c.execute(
             "SELECT r.*,o.payment FROM refunds r JOIN orders o ON o.code=r.code WHERE r.key=?",
@@ -241,7 +251,8 @@ def reconcile_refund(key):
 
 def webhook(event, pid):
     if (
-        not ext.pay_ready()
+        ext.backend() != "yookassa"
+        or not ext.pay_ready()
         or not isinstance(pid, str)
         or not re.fullmatch("[a-zA-Z0-9-]{1,80}", pid)
     ):

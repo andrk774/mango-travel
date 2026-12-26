@@ -617,7 +617,7 @@ function orderHTML(o) {
  ${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
  <div class="buttons"><button class="soft" data-a="document" data-id="${o.code}">${ic("Printer", 16)} Маршрут и заявка</button>
  ${["new", "contact"].includes(o.state) ? `<button class="text" data-a="cancel" data-id="${o.code}">Отменить заявку</button>` : ""}
- ${data.payment && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">Перейти к оплате</button>` : ""}</div></article>`;
+ ${data.payment && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo?"Mango Bank · учебный счёт / проверка":"Перейти к оплате"}</button>` : ""}</div></article>`;
 }
 async function account() {
   orders = await api("mine");
@@ -648,7 +648,7 @@ async function pay(code, redirect = true) {
     {},
   );
   if (result.paid) {
-    toast("Оплачено");
+    toast(data.mango_demo?"Демо-оплата подтверждена без списания":"Оплачено");
     await account();
   } else if (result.url && redirect) go(result.url);
   else
@@ -657,7 +657,7 @@ async function pay(code, redirect = true) {
         ? "Платёж отменён"
         : result.status === "inactive"
           ? "Активного платежа нет"
-          : "Оплата пока не подтверждена",
+          : data.mango_demo?"Учебный счёт ожидает подтверждения в Mango Bank":"Оплата пока не подтверждена",
     );
 }
 function match() {

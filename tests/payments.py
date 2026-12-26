@@ -48,6 +48,55 @@ class Money(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_mango_pin_and_verify(self):
+        with (
+            patch.dict(
+                os.environ,
+                TRAVEL_PAYMENT_BACKEND="mango-demo",
+                YOO_SHOP_ID="",
+                YOO_SECRET="",
+                MANGO_TRAVEL_TOKEN="A" * 40,
+                MANGO_BANK_URL="https://bank.example.org",
+            ),
+            patch.object(integrations, "DEMO", True),
+            patch.object(api.server, "DEMO", True),
+        ):
+            self.http.post.side_effect = TimeoutError()
+            self.assertEqual(self.guest.post(self.url, json={}).status_code, 502)
+            payload = self.http.post.call_args.kwargs["json"]
+            self.assertEqual(payload["amount"], self.total * 100)
+            self.assertEqual(set(payload), {"amount", "title", "external"})
+            with (
+                patch.dict(
+                    os.environ,
+                    TRAVEL_PAYMENT_BACKEND="yookassa",
+                    YOO_SECRET="direct",
+                    YOO_SHOP_ID="test",
+                ),
+                patch.object(integrations, "DEMO", False),
+            ):
+                self.assertEqual(self.guest.post(self.url, json={}).status_code, 409)
+                self.assertEqual(self.http.post.call_count, 1)
+            bill = dict(**payload, id="a" * 32, mode="demo", status="pending")
+            self.http.post.side_effect = None
+            self.http.post.return_value.json.return_value = bill
+            self.assertEqual(
+                self.guest.post(self.url, json={}).json()["status"], "pending"
+            )
+            self.assertEqual(self.http.post.call_args.kwargs["json"], payload)
+            self.assertEqual(self.hook().status_code, 404)
+            self.http.get.return_value.json.return_value = dict(
+                bill, status="paid", amount=1
+            )
+            self.assertEqual(
+                self.guest.post(self.url + "/check", json={}).status_code, 502
+            )
+            self.http.get.return_value.json.return_value = dict(bill, status="paid")
+            self.assertTrue(
+                self.guest.post(self.url + "/check", json={}).json()["paid"]
+            )
+            self.assertEqual(self.http.post.call_count, 2)
+
     def hook(self, pid="p1", event="payment.succeeded"):
         return self.other.post(
             "/api/yookassa",

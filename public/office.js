@@ -196,7 +196,7 @@ async function openOrder(o) {
  ${balance(o)}<h3>История статусов</h3>${history.map((h) => `<p>${stamp(h.stamp)} · ${statusNames[h.state]} · ${esc(h.email || "Клиент")}</p>`).join("")}`,
     true,
   );
-  refundForm(o);
+  if(!data.mango_demo) refundForm(o);
   const form = $("#process");
   if (form.elements.reserve)
     form.elements.state.onchange = () => {
@@ -406,6 +406,6 @@ Object.assign(actions, {
     const r = await api("orders/" + b.dataset.id + "/payment", {});
     dlg.close();
     await office();
-    toast(r.paid ? "Оплачено" : "Оплата не завершена");
+    toast((data.mango_demo?"Учебный счёт · ":"")+(r.paid ? "Оплачено" : "Оплата не завершена"));
   },
 });

@@ -229,6 +229,7 @@ def home(request: Request):
             today=date.today(),
             ai=ext.ai_ready(),
             payment=ext.pay_ready(),
+            mango_demo=ext.backend() == "mango-demo",
             self_receipt=os.getenv("YOO_RECEIPT_MODE") == "yookassa",
             company=os.getenv("TRAVEL_OPERATOR", ""),
             support=os.getenv("TRAVEL_SUPPORT", ""),
@@ -783,8 +784,26 @@ def process_payment(code, request, *, check_only):
             }
         if order["state"] != "confirmed":
             fail("Ожидайте подтверждения.")
+        mango = ext.backend() == "mango-demo"
+        if mango and order["total"] > 1000000:
+            fail("Учебный счёт ограничен 1 000 000 ₽.")
+        # Keep the route after a cancellation as well as across an uncertain POST.
+        key = "route:" + order["code"]
+        original = order["pay_key"]
+        route = (
+            ("mango-demo" if original.startswith("travel-") else "yookassa")
+            if original
+            else ext.backend()
+        )
+        c.execute("INSERT OR IGNORE INTO metadata VALUES(?,?)", (key, route))
+        if (
+            route != ext.backend()
+            or c.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()[0]
+            != route
+        ):
+            fail("Заявка закреплена за другим способом оплаты.", 409)
         if not order["pay_key"]:
-            order["pay_key"] = secrets.token_hex(16)
+            order["pay_key"] = ("travel-" if mango else "") + secrets.token_hex(16)
             order["payment_started"] = now()
             receipt = finance.receipt(order, order["total"]) if not DEMO else None
             order["receipt_data"] = json.dumps(receipt) if receipt else None
