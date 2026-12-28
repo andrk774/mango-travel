@@ -303,6 +303,7 @@ function catalog() {
     renderResults();
   };
   renderResults();
+    freshness();
 }
 function matchesTrip(t) {
   const range =
@@ -638,6 +639,7 @@ function showDocument(o) {
     `<section class="document"><b>Mango Travel · ${statusNames[o.state]} ${data.demo ? "· Демо" : ""}</b>
  <h2>${esc(o.title)}</h2><p>${esc(o.route)} · ${dateLabel(o.start, true)} · ${nights(o.nights)}</p><h3>${people(o.people)} · ${money(o.total)}</h3>${route(o.program)}
  <h3>Включено</h3>${bullets(o.includes)}<p>Это маршрут и расчёт по заявке. Для поездки нужны документы от туроператора.</p></section>
+ <p>Копия сформирована ${esc(new Date().toLocaleString("ru-RU"))}. Версия заявки: ${esc(o.version ?? "не указана")}. После сохранения PDF статус, цены и изменения маршрута автоматически не обновляются. Перед поездкой сверьтесь с менеджером.</p>
  <button class="primary" data-a="print">${ic("Printer")} Печать или PDF</button>`,
     true,
   );

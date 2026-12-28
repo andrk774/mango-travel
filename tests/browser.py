@@ -9,7 +9,7 @@ import sys
 import time
 import secrets
 import urllib.request
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -83,6 +83,12 @@ with TemporaryDirectory() as tmp:
 
             p = new_page(1440, 1000)
             p.goto(url, wait_until="networkidle")
+            assert "Каталог получен" in p.inner_text("#catalog-freshness")
+            p.context.set_offline(True)
+            expect(p.locator("#catalog-freshness")).to_contain_text("Нет соединения")
+            p.context.set_offline(False)
+            click(p, "refreshCatalog")
+            expect(p.locator("#main")).to_have_attribute("aria-busy", "false")
             shot(p, "desktop")
             click(p, "match")
             p.fill("#match [name=query]", "Кападокия")
@@ -176,6 +182,8 @@ with TemporaryDirectory() as tmp:
                     b"BEGIN:VCALENDAR" if kind == "calendar" else b"%PDF"
                 )
             click(p, "document")
+            assert "Копия сформирована" in p.inner_text("#dialog")
+            assert "автоматически не обновляются" in p.inner_text("#dialog")
             p.pdf(path=shots / "itinerary.pdf", format="A4")
             click(p, "close")
             admin.click("[data-a=tab][data-id=clients]")
