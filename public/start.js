@@ -30,6 +30,7 @@ function help() {
   );
 }
 Object.assign(actions, {
+  refreshCatalog: () => refreshPage(),
   close: () => dlg.close(),
   login: () => login(),
   staff: () => login(false, true),
@@ -194,6 +195,7 @@ window.addEventListener("resize", () => {
 });
 async function init() {
   data = await api("home");
+  lastCatalogSync = new Date();
   favs = data.role ? data.favorites : readLocal();
   nav();
   const p = location.pathname;
@@ -208,10 +210,32 @@ async function init() {
   else homePage();
   if (params.has("privacy")) actions.privacy();
   paintFav();
+  freshness();
   if ("serviceWorker" in navigator)
     navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
-init().catch((e) => {
+let lastCatalogSync = null;
+let refreshInProgress = false;
+function freshness() {
+  let node = document.getElementById("catalog-freshness");
+  if (!node) {
+    node = document.createElement("div");
+    node.id = "catalog-freshness";
+    node.className = "wrap";
+    node.setAttribute("role", "status");
+    main.prepend(node);
+  }
+  node.innerHTML = `<p>${navigator.onLine === false ? "Нет соединения. Данные на экране могут быть устаревшими." : lastCatalogSync ? "Каталог получен " + esc(lastCatalogSync.toLocaleTimeString("ru-RU")) + ". Цена и наличие подтверждаются при оформлении." : "Каталог ещё не получен."} <button type="button" class="text" data-a="refreshCatalog" ${refreshInProgress ? "disabled" : ""}>Обновить</button></p>`;
+}
+async function refreshPage() {
+  if (refreshInProgress) return;
+  refreshInProgress = true;
+  main.setAttribute("aria-busy", "true");
+  if (!data) main.innerHTML = wrap('<p role="status">Загружаем каталог…</p>');
+  else freshness();
+  try { await init(); }
+  catch (e) {
+    if (data) { toast("Обновление не удалось. На экране предыдущие данные."); return; }
   main.innerHTML = wrap(
     noResult(
       "CloudSun",
@@ -220,4 +244,8 @@ init().catch((e) => {
       link(location.href, "Повторить", "primary"),
     ),
   );
-});
+  } finally { refreshInProgress = false; main.setAttribute("aria-busy", "false"); if (data) freshness(); }
+}
+window.addEventListener("offline", () => { if (data) freshness(); });
+window.addEventListener("online", () => { if (data) freshness(); });
+refreshPage();
