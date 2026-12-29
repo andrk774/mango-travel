@@ -86,8 +86,9 @@ function toast(text) {
   t.textContent = text;
   timer = setTimeout(() => (t.hidden = true), 3400);
 }
-async function api(url, payload) {
+async function api(url, payload, signal) {
   const r = await fetch("/api/" + url, {
+    signal,
     headers: {
       "X-Mango": "1",
       ...(payload ? { "Content-Type": "application/json" } : {}),
@@ -95,7 +96,11 @@ async function api(url, payload) {
     ...(payload ? { method: "POST", body: JSON.stringify(payload) } : {}),
   });
   const v = await r.json().catch(() => ({}));
-  if (!r.ok) throw Error(v.detail || "Не получилось связаться с сервером.");
+  if (!r.ok)
+    throw Object.assign(
+      Error(v.detail || "Не получилось связаться с сервером."),
+      { status: r.status },
+    );
   return v;
 }
 function modal(title, body, wide = false) {
@@ -145,6 +150,15 @@ function nav() {
 }
 function paintFav() {
   $("#fav-count").textContent = favs.length || "";
+  const shortlist = $("#mc-shortlist");
+  if (shortlist) {
+    const count = data.tours.filter((t) => favs.includes(t.id)).length;
+    shortlist.innerHTML =
+      `<b>Mango Compare</b>` +
+      (count > 1
+        ? `<button class="soft" data-a="compare">Сравнить избранное · ${count}</button>`
+        : `<small>${count ? "Добавьте ещё один тур" : "Добавьте два тура"} в избранное, чтобы сравнить цены для группы</small>`);
+  }
   $$("[data-a=fav]").forEach((b) => {
     const set = favs.includes(+b.dataset.id);
     b.setAttribute("aria-pressed", set);
@@ -264,16 +278,20 @@ function cards(tours) {
       if (filters.sort !== "date")
         choices.sort((a, b) => fare(t, a) - fare(t, b));
       const first =
-        choices[0] || Object.keys(t.slots).find((d) => t.slots[d] > 0);
+        choices[0] ||
+        Object.keys(t.slots).find((d) => t.slots[d] >= filters.people);
+      const snapshot = first
+        ? `data-trip-price="${fare(t, first) * filters.people}"`
+        : "";
       const url =
         "/tour/" +
         t.id +
         "?" +
         new URLSearchParams({ people: filters.people, date: first || "" });
-      return `<article class="tour"><a href="${url}" class="photo"><img loading="${i < 4 ? "eager" : "lazy"}" src="${photo(t.image)}" alt="${esc(t.place)}">
+      return `<article class="tour" data-tour-id="${t.id}"><a href="${url}" ${snapshot} class="photo"><img loading="${i < 4 ? "eager" : "lazy"}" src="${photo(t.image)}" alt="${esc(t.place)}">
  <span class="photo-tag">${ic("MapPin", 15)}${esc(t.country)}</span></a>
  ${iconButton("fav", "Heart", "Добавить в избранное", t.id, "heart")}
- <a class="tour-info" href="${url}"><h3>${esc(t.title)}</h3><div class="detail">${ic("CalendarDays", 16)} ${first ? dateLabel(first) : "Нет мест"} <i></i> ${nights(t.nights)}</div><div class="price"><div><b>${first ? money(fare(t, first)) : "Нет мест"}</b> <small>${first ? "/ чел." : ""}</small></div>${ic("ArrowUpRight", 21)}</div></a></article>`;
+ <a class="tour-info" href="${url}" ${snapshot}>${mangoCompare.sponsor(t)}<h3>${esc(t.title)}</h3><div class="detail">${ic("CalendarDays", 16)} ${first ? dateLabel(first) : "Нет мест"} <i></i> ${nights(t.nights)}</div><div class="price"><div><b>${first ? money(fare(t, first)) : "Нет мест"}</b> <small>${first ? "/ чел." : ""}</small></div>${ic("ArrowUpRight", 21)}</div>${first ? `<small class="mc-group">${people(filters.people)} · ${money(fare(t, first) * filters.people)}</small>` : ""}</a></article>`;
     })
     .join("")}</div>`;
 }
@@ -288,9 +306,10 @@ function catalog() {
     wrap(`<div class="row title"><h1>Каталог туров</h1><button class="all" data-a="match">${ic("Compass")} Подобрать тур</button></div>${searchBox()}
  <div class="filters">${["", ...data.categories].map((c) => `<button class="chip" data-a="category" aria-pressed="${filters.category === c}" data-id="${esc(c)}">${esc(c || "Все туры")}</button>`).join("")}
  <button class="chip" data-a="budget">${ic("SlidersHorizontal", 16)} ${+filters.budget ? "До " + money(filters.budget) : "Бюджет"}</button></div>
- <div class="row sort"><span id="results"></span><select id="sort" aria-label="Сортировка">${Object.entries(
+ <div id="mc-shortlist" aria-live="polite"></div><div class="row sort"><span id="results"></span><select id="sort" aria-label="Сортировка">${Object.entries(
    {
      popular: "По популярности",
+     total: "По сумме за группу",
      low: "Сначала дешевле",
      high: "Сначала дороже",
      date: "Ближайшие даты",
@@ -303,7 +322,7 @@ function catalog() {
     renderResults();
   };
   renderResults();
-    freshness();
+  freshness();
 }
 function matchesTrip(t) {
   const range =
@@ -322,6 +341,11 @@ function calendarDates() {
 }
 function renderResults() {
   const list = data.tours.filter((t) => matchesTrip(t) && avail(t).length);
+  if (!list.length) mangoCompare.emptySearch(filters);
+  if (filters.sort === "total")
+    list.sort(
+      (a, b) => filters.people * lowFare(a) - filters.people * lowFare(b),
+    );
   if (filters.sort === "low") list.sort((a, b) => lowFare(a) - lowFare(b));
   if (filters.sort === "high") list.sort((a, b) => lowFare(b) - lowFare(a));
   if (filters.sort === "date")
@@ -337,6 +361,7 @@ function renderResults() {
         "Попробуйте другие даты или число туристов.",
         link("/catalog", "Все туры", "primary"),
       );
+  mangoCompare.watchCards();
   history.replaceState({}, "", "/catalog" + (query() ? "?" + query() : ""));
   paintFav();
 }
@@ -475,13 +500,13 @@ function detail(t) {
   main.innerHTML =
     wrap(`<div class="row crumbs"><a class="text" href="/catalog">${ic("ArrowLeft", 18)} Каталог туров</a><div class="tools">${iconButton("share", "Share2", "Поделиться")}${iconButton("fav", "Heart", "Добавить в избранное", t.id)}</div></div>
  <div class="tour-layout"><section><img class="cover" src="${photo(t.image)}" alt="${esc(t.place)}"><div class="detail">${ic("MapPin", 17)} ${esc(t.country)} · ${esc(t.place)} <i></i> ${nights(t.nights)}</div>
- <h1>${esc(t.title)}</h1><p class="lead">${esc(t.description)}</p></section>
+ ${mangoCompare.sponsor(t)}<h1>${esc(t.title)}</h1><p class="lead">${esc(t.description)}</p></section>
  <aside class="box booking"><h2><span id="unit">${money(fare(t, first))}</span> <small>/ чел.</small></h2>
  ${
    dates.length
-     ? `<form id="choose">${field("Дата начала", `<select name="start">${dates.map(([d, n]) => option(d, dateLabel(d, true) + " · " + money(fare(t, d)) + " · " + plural(n, ["место", "места", "мест"]), first)).join("")}</select>`)}
+     ? `${mangoCompare.dates}<form id="choose">${field("Дата начала", `<select name="start">${dates.map(([d, n]) => option(d, dateLabel(d, true) + " · " + money(fare(t, d)) + " · " + plural(n, ["место", "места", "мест"]), first)).join("")}</select>`)}
  ${field("Туристы", countSelect(filters.people))}
- <div class="row bill"><b>Итого</b><b id="total"></b></div>${errorBlock}<button type="submit" class="primary full">Оставить заявку ${ic("ArrowRight", 18)}</button></form>
+ <div id="mc-price" aria-live="polite"></div><div class="row bill"><b>Итого</b><b id="total"></b></div>${errorBlock}<button type="submit" class="primary full">Оставить заявку ${ic("ArrowRight", 18)}</button></form>
  <p>${t.supplier ? "Проверим цену и наличие у оператора " + esc(t.supplier) + "." : "После отправки заявки держим места " + data.hold_minutes + " мин. без предоплаты."}</p>`
      : "<p>Свободных мест нет.</p>"
  }
@@ -491,15 +516,34 @@ function detail(t) {
   if (window.L) initRoute(t);
   if (dates.length) {
     const f = $("#choose");
+    const wanted = params.get("start") || filters.date;
+    if (wanted && !(t.slots[wanted] > 0)) {
+      f.elements.start.add(new Option("Выберите новую дату", ""), 0);
+      f.elements.start.value = "";
+    }
+    mangoCompare.bindDates(t);
     function calc() {
       const count = +f.elements.people.value;
+      if (!f.elements.start.value) {
+        $("#unit").textContent = "—";
+        $("#total").textContent = "—";
+        f.querySelector("button").disabled = true;
+        f.querySelector("[role=alert]").textContent =
+          "Прежняя дата недоступна. Выберите другую.";
+        mangoCompare.dateWarning(t, "", count, true);
+        return;
+      }
       $("#unit").textContent = money(fare(t, f.elements.start.value));
       $("#total").textContent = money(count * fare(t, f.elements.start.value));
       const bad = t.slots[f.elements.start.value] < count;
       f.querySelector("button").disabled = bad;
+      mangoCompare.dateWarning(t, f.elements.start.value, count, bad);
       f.querySelector("[role=alert]").textContent = bad
         ? "Недостаточно мест. Измените дату или число туристов."
         : "";
+      // The in-page refresh rebuilds the form from the original URL parameters.
+      params.set("start", f.elements.start.value);
+      filters.people = count;
       history.replaceState(
         {},
         "",
@@ -509,7 +553,7 @@ function detail(t) {
     f.onchange = calc;
     calc();
     submit("#choose", (v) => booking(t, v.start, +v.people));
-  }
+  } else mangoCompare.dateWarning(t, "", filters.people, true);
   paintFav();
 }
 function booking(t, start, n) {
@@ -519,20 +563,31 @@ function booking(t, start, n) {
   modal(
     "Заявка на тур",
     `<div class="summary"><b>${esc(t.title)}</b><p>${dateLabel(start, true)} · ${people(n)} · ${money(fare(t, start) * n)}</p></div>
- <form id="book">${input("Ваше имя", "name", "", 'required minlength="2" maxlength="90" autocomplete="name" placeholder="Иван Петров"')}
+ <form id="book">${mangoCompare.changeNote(t, start, n, true)}${input("Ваше имя", "name", "", 'required minlength="2" maxlength="90" autocomplete="name" placeholder="Иван Петров"')}
  ${input("Телефон", "phone", "", 'type="tel" required minlength="7" maxlength="28" placeholder="+7 900 000-00-00" autocomplete="tel"')}
  ${input("Электронная почта · по желанию", "email", data.telegram ? "" : data.email || "", 'type="email" maxlength="180"')}
  ${n > 1 ? input("Возраст детей через запятую · если едут", "ages", "", "placeholder='5, 10' maxlength=32") + "<small>Укажите возраст на дату поездки. Цена за каждого участника одинаковая.</small>" : ""}
+ ${mangoCompare.insurancePanel(t, start, n)}
  ${field("Пожелания", '<textarea name="message" rows="2" maxlength="1000" placeholder="Например, нужен детский стул"></textarea>')}
  ${data.demo ? '<p class="notice">Деморежим. Для проверки используйте вымышленные контакты.</p>' : ""}
  <label class="check"><input type="checkbox" name="consent" required><span>Согласен на обработку данных для ответа на заявку. <a href="/?privacy=1" target="_blank" class="text">Условия</a></span></label>
  ${errorBlock}<button type="submit" class="primary full">Отправить заявку</button></form>`,
   );
-  submit("#book", async (v) => {
+  const formId = mangoCompare.token();
+  mangoCompare.bindForm(t, formId);
+  const getPolicy = mangoCompare.bindInsurance(t, start, n);
+  submit("#book", async (v, form) => {
+    delete v["mc-option"];
     if (v.ages && !/^\s*\d{1,2}(\s*,\s*\d{1,2})*\s*$/.test(v.ages))
       throw Error("Укажите возраст детей числами через запятую.");
     const r = await api("orders", {
       ...v,
+      comparison: {
+        ...mangoCompare.selection(t, start, n),
+        form: formId,
+        agree: !!$("#mc-agree")?.checked,
+      },
+      policy: getPolicy(),
       ages: v.ages ? v.ages.split(",").map(Number) : [],
       reserve: !t.supplier,
       consent: v.consent === "on",
@@ -541,7 +596,26 @@ function booking(t, start, n) {
       start,
       people: n,
       key: bookingKey,
+    }).catch((err) => {
+      if (err.message === "На эту дату не хватает мест.")
+        mangoCompare.dateWarning(t, start, n, true);
+      if (err.message === "Выберите актуальную дату.")
+        mangoCompare.invalidDate(t);
+      if (
+        err.status === 409 &&
+        form.isConnected &&
+        !form.querySelector(".mc-reload")
+      ) {
+        const retry = document.createElement("a");
+        retry.className = "text mc-reload";
+        retry.href = location.href;
+        retry.textContent = "Загрузить актуальные условия тура";
+        form.querySelector("[role=alert]").after(retry);
+      }
+      throw err;
     });
+    if (!form.isConnected)
+      return toast("Заявка сохранена в разделе «Мои заявки».");
     modal(
       "Заявка принята",
       `<div class="success">${ic("CheckCircle2", 46)}<h2>${esc(r.code)}</h2><p>${esc(t.title)} · ${dateLabel(start, true)}</p></div>
@@ -554,38 +628,40 @@ function favorites() {
   main.innerHTML = wrap(
     `<div class="row title"><h1>Избранное</h1>${list.length > 1 ? '<button class="soft" data-a="compare">Сравнить туры</button>' : ""}</div>${list.length ? cards(list) : noResult("Heart", "Здесь будут любимые туры", "Нажмите на сердечко на фотографии тура.", link("/catalog", "Выбрать тур", "primary"))}`,
   );
+  mangoCompare.watchCards();
   paintFav();
 }
 function compare() {
-  const list = data.tours
-    .filter((t) => favs.includes(t.id))
-    .map((t) => ({
-      t,
-      first: Object.keys(t.slots).find((d) => t.slots[d] > 0),
-    }))
-    .sort(
-      (a, b) =>
-        (a.first ? fare(a.t, a.first) : Infinity) -
-        (b.first ? fare(b.t, b.first) : Infinity),
-    );
-  modal(
-    "Сравнение туров",
-    `<div class="table-wrap"><table><thead><tr><th>Тур</th><th>Ночей</th><th>За человека</th><th>Ближайшая дата</th></tr></thead><tbody>${list
-      .map(({ t, first }) => {
-        const href =
-          "/tour/" +
-          t.id +
-          (first
-            ? "?start=" +
-              first +
-              "&people=" +
-              Math.min(filters.people, t.slots[first])
-            : "");
-        return `<tr><td>${link(href, esc(t.title), "text")}</td><td>${t.nights}</td><td>${first ? money(fare(t, first)) : "—"}</td><td>${first ? dateLabel(first, true) : "Нет мест"}</td></tr>`;
+  function render(n) {
+    // Compare the same group across all tours; never reduce its size silently.
+    const list = data.tours
+      .filter((t) => favs.includes(t.id))
+      .map((t) => {
+        const first = Object.keys(t.slots)
+          .filter((d) => t.slots[d] >= n)
+          .sort((a, b) => fare(t, a) - fare(t, b) || a.localeCompare(b))[0];
+        return { t, first, total: first ? fare(t, first) * n : Infinity };
       })
-      .join("")}</tbody></table></div>`,
-    true,
-  );
+      .sort((a, b) => a.total - b.total);
+    modal(
+      "Mango Compare · туры",
+      `
+      <p>Минимальная стоимость для всей группы на доступные даты. Платные услуги вне программы в расчёт не входят.</p>
+      ${field("Состав группы", countSelect(n))}
+      <div class="table-wrap mc-table"><table><thead><tr><th>Тур</th><th>Ночей</th><th>За человека</th><th>За группу</th><th>Дата заезда</th></tr></thead>
+        <tbody>${list
+          .map(({ t, first, total }) => {
+            const title = first
+              ? `<a class="text" href="/tour/${t.id}?start=${first}&people=${n}" data-trip-price="${total}">${esc(t.title)}</a>`
+              : esc(t.title);
+            return `<tr><td>${mangoCompare.sponsor(t)}${title}</td><td data-label="Ночей">${t.nights}</td><td data-label="За человека">${first ? money(fare(t, first)) : "—"}</td><td data-label="За группу"><b>${first ? money(total) : "Нет мест"}</b></td><td data-label="Дата заезда">${first ? dateLabel(first, true) : "—"}</td></tr>`;
+          })
+          .join("")}</tbody></table></div>`,
+      true,
+    );
+    $("#dialog select[name=people]").onchange = (e) => render(+e.target.value);
+  }
+  render(filters.people);
 }
 function login(register = false, staff = false) {
   modal(
@@ -615,10 +691,10 @@ function login(register = false, staff = false) {
 }
 function orderHTML(o) {
   return `<article class="box order"><div class="row"><b>${o.code}</b>${badge(o)}</div><h2>${esc(o.title)}</h2><p>${dateLabel(o.start, true)} · ${people(o.people)} · ${money(o.total)}</p>
- ${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
+ ${mangoCompare.policy(o)}${window.opsReminders(o)}${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
  <div class="buttons"><button class="soft" data-a="document" data-id="${o.code}">${ic("Printer", 16)} Маршрут и заявка</button>
  ${["new", "contact"].includes(o.state) ? `<button class="text" data-a="cancel" data-id="${o.code}">Отменить заявку</button>` : ""}
- ${data.payment && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo?"Mango Bank · учебный счёт / проверка":"Перейти к оплате"}</button>` : ""}</div></article>`;
+ ${data.payment && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
 }
 async function account() {
   orders = await api("mine");
@@ -650,7 +726,9 @@ async function pay(code, redirect = true) {
     {},
   );
   if (result.paid) {
-    toast(data.mango_demo?"Демо-оплата подтверждена без списания":"Оплачено");
+    toast(
+      data.mango_demo ? "Демо-оплата подтверждена без списания" : "Оплачено",
+    );
     await account();
   } else if (result.url && redirect) go(result.url);
   else
@@ -659,22 +737,19 @@ async function pay(code, redirect = true) {
         ? "Платёж отменён"
         : result.status === "inactive"
           ? "Активного платежа нет"
-          : data.mango_demo?"Учебный счёт ожидает подтверждения в Mango Bank":"Оплата пока не подтверждена",
+          : data.mango_demo
+            ? "Учебный счёт ожидает подтверждения в Mango Bank"
+            : "Оплата пока не подтверждена",
     );
 }
 function match() {
   modal(
     "Подобрать тур",
-    `<form id="match">${input("Место или интересы", "query", "", "maxlength=80 placeholder='Например, Кападокия'")}<div class="two">${field("Туристы", countSelect(filters.people))}${input("Минимум ночей", "min_nights", "", "type=number min=1 max=90")} </div>${input("Дата начала · по желанию", "start", filters.date, "type=date min=" + data.today)}${input("Бюджет на человека, ₽", "budget", "", "type=number min=1 placeholder=100000")}
- ${field("Что вам интересно?", '<select name="category">' + ["", ...data.categories].map((v) => option(v, v || "Любой отдых", "")).join("") + "</select>")}
+    `<form id="match">${input("Место или интересы", "query", filters.q.slice(0,80), "maxlength=80 placeholder='Например, Кападокия'")}<div class="two">${field("Туристы", countSelect(filters.people))}${input("Минимум ночей", "min_nights", "", "type=number min=1 max=90")} </div>${input("Дата начала · по желанию", "start", filters.date, "type=date min=" + data.today)}${input("Бюджет на человека, ₽", "budget", filters.budget, "type=number min=1 placeholder=100000")}
+ ${field("Что вам интересно?", '<select name="category">' + ["", ...data.categories].map((v) => option(v, v || "Любой отдых", filters.category)).join("") + "</select>")}
  <button class="primary full" type="submit">Показать варианты</button>${errorBlock}</form><div id="shortlist"></div>
- ${data.ai ? `<form id="ask"><h3>Спросить ИИ о маршруте</h3><p>Запрос получит внешний сервис. Не указывайте личные данные.</p><textarea name="query" maxlength="500" minlength="2" required></textarea>${errorBlock}<button type="submit" class="soft">Задать вопрос</button><p id="answer"></p></form>` : ""}`,
+ ${data.ai ? `<form id="ask"><h3>Спросить ИИ о маршруте</h3><p>Запрос получит внешний сервис. Не указывайте личные данные.</p><textarea name="query" maxlength="500" minlength="2" required></textarea>${errorBlock}<button type="submit" class="soft">Задать вопрос</button><p id="answer" role="status"></p><button id="fallback-match" type="button" class="soft" hidden>Обычный поиск с этими параметрами</button></form>` : ""}`,
   );
   submit("#match", smarterMatch());
-  if (data.ai)
-    submit(
-      "#ask",
-      async (v) =>
-        ($("#answer").textContent = (await api("assistant", v)).text),
-    );
+  if (data.ai) bindRouteAssistant();
 }

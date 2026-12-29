@@ -1,31 +1,38 @@
-import os
 import hashlib
+import html
+import json
+import os
+import re
 import secrets
 import time
-import json
-import html
-import re
+from contextlib import asynccontextmanager
 from datetime import date
-import supply
-import matching
-import finance
-import jobs
+from io import BytesIO
+from typing import Annotated
+from urllib.parse import urlparse
+
+from fastapi import Body, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from PIL import Image, ImageOps
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+
+import analytics_ops
+import assistant_checks
+import compare
 import documents
+import finance
+import integrations as ext
+import jobs
+import matching
 import mini
 import seo
-from contextlib import asynccontextmanager
-from urllib.parse import urlparse
-from fastapi import FastAPI, Request, HTTPException, Response
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.exceptions import RequestValidationError
-from pydantic import BaseModel, Field, ConfigDict, StrictBool
-from storage import BASE, DEMO, IMAGES, db, setup, hash_password, matches, valid_email
+import supply
+import tour_ops
+import travel_metrics
 from catalog import CATEGORIES
-import integrations as ext
-from io import BytesIO
-from PIL import Image, ImageOps
-from fastapi import Body
+from storage import BASE, DEMO, IMAGES, db, hash_password, matches, setup, valid_email
 
 
 @asynccontextmanager
@@ -82,7 +89,12 @@ async def guard(req: Request, next_call):
         max_bytes = (
             4194304
             if req.url.path == "/api/admin/photo"
-            else (4000000 if req.url.path == "/api/admin/feed" else 100000)
+            or re.fullmatch(r"/api/orders/[^/]+/attachment", req.url.path)
+            else (
+                4000000
+                if req.url.path in ("/api/admin/feed", "/api/admin/feed/preview")
+                else 100000
+            )
         )
         if (
             not req.headers.get("content-length", "").isdigit()
@@ -180,6 +192,7 @@ def get(c, query, *params):
 
 def tours(c, all_rows=False):
     used = supply.inventory(c)
+    promos = {} if all_rows else tour_ops.promotions(c)
     rows = []
     for row in c.execute(
         "SELECT * FROM tours "
@@ -198,8 +211,10 @@ def tours(c, all_rows=False):
         if all_rows:
             t["expired"] = expired
         else:
-            for k in ("feed_key", "synced_at"):
+            for k in ("feed_key", "synced_at", "cancel_rule"):
                 t.pop(k)
+        if t["id"] in promos:
+            t["promo"] = promos[t["id"]]
         if all_rows or t["slots"]:
             rows.append(t)
     return rows
@@ -230,6 +245,7 @@ def home(request: Request):
             ai=ext.ai_ready(),
             payment=ext.pay_ready(),
             mango_demo=ext.backend() == "mango-demo",
+            compare_insurance=bool(compare.settings(DEMO)),
             self_receipt=os.getenv("YOO_RECEIPT_MODE") == "yookassa",
             company=os.getenv("TRAVEL_OPERATOR", ""),
             support=os.getenv("TRAVEL_SUPPORT", ""),
@@ -348,6 +364,7 @@ class Tour(Payload):
     feed_key: str = Field(default="", pattern=r"^[A-Za-z0-9._:-]{0,96}$")
     program: str = Field(min_length=3, max_length=12000)
     includes: str = Field(min_length=3, max_length=2500)
+    cancel_rule: analytics_ops.Rule = "unknown"
     active: StrictBool
     featured: StrictBool
     version: int = 0
@@ -391,6 +408,8 @@ def edit(tour_id: int, d: Tour, request: Request):
         old = get(c, "SELECT * FROM tours WHERE id=?", tour_id)
         if old["version"] != d.version:
             fail("Тур уже изменён. Обновите страницу.", 409)
+        if "cancel_rule" not in d.model_fields_set:
+            data.pop("cancel_rule")
         source_changed = old["supplier"] != d.supplier or old["feed_key"] != d.feed_key
         if (
             source_changed
@@ -437,13 +456,15 @@ class Booking(Payload):
     tour_id: int
     version: int
     start: date
-    people: int = Field(ge=1, le=12)
+    people: int = Field(ge=1, le=12, strict=True)
     name: str = Field(min_length=2, max_length=90)
     phone: str = Field(min_length=7, max_length=28)
     email: str = Field(max_length=180, default="")
     message: str = Field(max_length=1000, default="")
     reserve: StrictBool = False
-    ages: list[int] = Field(default_factory=list, max_length=11)
+    comparison: compare.Selection | None = None
+    policy: compare.Policy | None = None
+    ages: list[StrictInt] = Field(default_factory=list, max_length=11)
     consent: StrictBool
     key: str = Field(pattern=r"^[a-zA-Z0-9-]{16,64}$")
 
@@ -470,6 +491,96 @@ def same_request(d, row):
     )
 
 
+@app.post("/api/compare/no-results")
+def track_no_results(d: travel_metrics.EmptySearch, request: Request):
+    limit(request, "empty-search", 100)
+    with db(True) as c:
+        travel_metrics.empty(c, d)
+    return {"ok": True}
+
+
+@app.post("/api/compare/insurance-step")
+def track_insurance(d: travel_metrics.InsuranceStep, request: Request):
+    limit(request, "insurance-step", 120)
+    with db(True) as c:
+        travel_metrics.viewed(c, d)
+    return {"ok": True}
+
+
+@app.get("/api/admin/compare-metrics")
+def compare_metrics(request: Request, month: str = ""):
+    with db() as c:
+        staff_only(request, c)
+        return travel_metrics.report(c, month)
+
+
+@app.post("/api/admin/compare-plan")
+def compare_plan(d: travel_metrics.Plan, request: Request):
+    with db(True) as c:
+        staff_only(request, c)
+        travel_metrics.save_plan(c, d)
+        return travel_metrics.finance(c, d.month)
+
+
+@app.post("/api/compare/events")
+def compare_events(
+    request: Request,
+    events: Annotated[list[compare.Event], Body(min_length=1, max_length=50)],
+):
+    limit(request, "compare-events", 180)
+    with db(True) as c:
+        compare.track(c, events)
+    return {"ok": True}
+
+
+def checked_trip(c, d):
+    t = get(c, "SELECT * FROM tours WHERE id=? AND active=1", d.tour_id)
+    if d.version != t["version"]:
+        fail("Условия тура изменились. Обновите страницу.", 409)
+    start = d.start.isoformat()
+    if d.start < date.today() or start not in json.loads(t["dates"]):
+        fail("Выберите актуальную дату.")
+    if supply.stale(t, now()):
+        fail("Прайс поставщика устарел.", 409)
+    if len(d.ages) >= d.people or any(not 0 <= a <= 17 for a in d.ages):
+        fail("Проверьте возраст детей и число взрослых.")
+    tariff = supply.rate(t, start)
+    if supply.inventory(c).get((d.tour_id, start), 0) + d.people > tariff["capacity"]:
+        fail("На эту дату не хватает мест.", 409)
+    return t, tariff
+
+
+@app.post("/api/compare/quote")
+def compare_quote(d: compare.Quote, request: Request):
+    limit(request, "compare-quote", 24)
+    with db() as c:
+        t, _ = checked_trip(c, d)
+    if not d.consent or not compare.settings(DEMO):
+        return compare.insurance(DEMO, t, d)
+    with db(True) as c:
+        seq = travel_metrics.requested(c)
+    result = compare.insurance(DEMO, t, d)
+    with db(True) as c:
+        travel_metrics.received(c, seq, result)
+    return result
+
+
+def replay(c, s, d):
+    duplicate = c.execute(
+        "SELECT * FROM orders WHERE request_key=?", (d.key,)
+    ).fetchone()
+    if not duplicate:
+        return None
+    if not owner(s, duplicate):
+        fail("Проверьте список отправленных заявок.", 409)
+    if not same_request(d, duplicate) or not compare.same(c, duplicate["id"], d):
+        fail(
+            "Форма изменилась после отправки. Проверьте предыдущую заявку в кабинете.",
+            409,
+        )
+    return dict(code=duplicate["code"], hold_until=duplicate["hold_until"])
+
+
 @app.post("/api/orders")
 def create(d: Booking, request: Request, response: Response):
     limit(request, "booking", 20)
@@ -482,36 +593,27 @@ def create(d: Booking, request: Request, response: Response):
         fail("Проверьте номер телефона.")
     if d.email and not valid_email(d.email):
         fail("Проверьте адрес почты.")
+    # Never hold a SQLite write lock while waiting for Mango Bank.
+    checked = None
+    if d.policy:
+        with db() as c:
+            if previous := replay(c, session(request, c), d):
+                return previous
+            t, _ = checked_trip(c, d)
+        checked = compare.insurance(DEMO, t, d, d.policy)
     with db(True) as c:
         s = session(request, c)
-        duplicate = c.execute(
-            "SELECT * FROM orders WHERE request_key=?", (d.key,)
-        ).fetchone()
-        if duplicate:
-            if not owner(s, duplicate):
-                fail("Проверьте список отправленных заявок.", 409)
-            if not same_request(d, duplicate):
-                fail(
-                    "Форма изменилась после отправки. Проверьте предыдущую заявку в кабинете.",
-                    409,
-                )
-            return dict(code=duplicate["code"], hold_until=duplicate["hold_until"])
-        t = get(c, "SELECT * FROM tours WHERE id=? AND active=1", d.tour_id)
-        if d.version != t["version"]:
-            fail("Условия тура изменились. Обновите страницу.", 409)
+        if previous := replay(c, s, d):
+            return previous
+        t, tariff = checked_trip(c, d)
         start = d.start.isoformat()
-        if d.start < date.today() or start not in json.loads(t["dates"]):
-            fail("Выберите актуальную дату.")
-        if supply.stale(t, now()):
-            fail("Прайс поставщика устарел.", 409)
-        if len(d.ages) >= d.people or any(not 0 <= a <= 17 for a in d.ages):
-            fail("Проверьте возраст детей и число взрослых.")
-        tariff = supply.rate(t, start)
-        if (
-            supply.inventory(c).get((d.tour_id, start), 0) + d.people
-            > tariff["capacity"]
+        selection = d.comparison
+        if selection and (
+            selection.tour_id != d.tour_id
+            or selection.accepted != tariff["price"] * d.people
+            or (selection.previous != selection.accepted and not selection.agree)
         ):
-            fail("На эту дату не хватает мест.", 409)
+            fail("Проверьте и подтвердите новую сумму за тур.", 409)
         guest = None if s["user_id"] else s["digest"] or issue(c, response, request)
         code = "MT-" + secrets.token_hex(5).upper()
         stamp = now()
@@ -561,6 +663,7 @@ def create(d: Booking, request: Request, response: Response):
                 cur.lastrowid,
             ),
         )
+        compare.save(c, cur.lastrowid, d, checked, stamp)
         jobs.enqueue(c, code, stamp)
     return dict(code=code, hold_until=until)
 
@@ -576,19 +679,27 @@ def mine(request: Request):
             f"SELECT {VIEW} FROM orders WHERE user_id=? OR guest=? ORDER BY id DESC",
             (s["user_id"], s["digest"]),
         )
-        return [dict(o) for o in rows]
+        return [
+            dict(
+                o,
+                ops=tour_ops.reminders(c, dict(o)),
+                policy=compare.policy_summary(c, o["code"]),
+            )
+            for o in rows
+        ]
 
 
 @app.get("/api/admin")
 def admin(request: Request):
-    with db() as c:
-        staff_only(request, c)
+    with db(True) as c:
+        employee = staff_only(request, c)
         orders = [
             dict(o)
             for o in c.execute(
                 f"SELECT {VIEW},name,phone,email,message,memo,manager,follow_up,cost,expense,reference,consent_version,pay_key IS NOT NULL AS paying FROM orders ORDER BY id DESC"
             )
         ]
+        tour_ops.office_status(c, employee, orders)
         return dict(
             orders=orders,
             workers=jobs.report(c),
@@ -859,6 +970,11 @@ def check_refund(request: Request, code: str):
 class Prompt(Payload):
     query: str = Field(min_length=2, max_length=500)
     draft: StrictBool = False
+    people: int = Field(default=1, ge=1, le=12)
+    start: str = Field(default="", max_length=10)
+    category: str = Field(default="", max_length=80)
+    min_nights: int = Field(default=1, ge=1, le=90)
+    budget: int = Field(default=0, ge=0, le=10000000)
 
 
 @app.post("/api/assistant")
@@ -872,29 +988,26 @@ def assistant(d: Prompt, request: Request):
             data = d.query
             task = "Составь небольшой черновик описания тура по указанным деталям. Только текст для каталога."
         else:
-            available = matching.ranked(tours(c), d.query, strict=False)
-            data = {
-                "пожелания": d.query,
-                "каталог": [
-                    {
-                        k: t[k]
-                        for k in (
-                            "title",
-                            "country",
-                            "place",
-                            "price",
-                            "nights",
-                            "program",
-                        )
-                    }
-                    for t in available
-                ][:35],
-            }
-            task = "Подбери до трёх туров только из каталога. Указана минимальная цена за человека. Состав уточняется в программе. Предложи маршрут на основе одной из программ."
+            catalog = assistant_checks.catalog_for(tours(c), d)
+            if not catalog:
+                return {"text": "На этих условиях свободных мест не найдено."}
+            data = {"пожелания": d.query, "каталог": catalog}
+            task = assistant_checks.INSTRUCTIONS
     try:
-        return {"text": ext.generate(task, data)}
-    except Exception:
-        fail("Сервис ИИ не ответил. Попробуйте позже.", 502)
+        answer = ext.generate(task, data)
+    except Exception as exc:
+        raise HTTPException(
+            502, "Сервис ИИ не ответил. Попробуйте обычный поиск."
+        ) from exc
+    if d.draft:
+        return {"text": answer}
+    with db() as c:
+        current = assistant_checks.catalog_for(tours(c), d)
+    try:
+        assistant_checks.check(answer, catalog, d.people)
+        return {"text": assistant_checks.check(answer, current, d.people)}
+    except ValueError as exc:
+        raise HTTPException(409, "Предложение не прошло проверку по каталогу.") from exc
 
 
 @app.get("/health")
@@ -983,7 +1096,9 @@ def image(key: str):
 
 
 @app.post("/api/admin/photo")
-def upload(request: Request, raw: bytes = Body(media_type="application/octet-stream")):
+def upload(
+    request: Request, raw: Annotated[bytes, Body(media_type="application/octet-stream")]
+):
     with db() as c:
         staff_only(request, c)
     try:
@@ -1102,11 +1217,11 @@ def search_partner(request: Request, d: supply.SamoQuery):
 
 
 @app.post("/api/admin/feed")
-def import_offers(request: Request, d: supply.Feed):
+def import_offers(request: Request, d: supply.Feed, revision: str | None = None):
     with db() as c:
         staff_only(request, c)
     try:
-        return supply.apply_feed(d)
+        return supply.apply_feed(d, revision)
     except ValueError as err:
         fail(str(err), 409)
 
@@ -1181,3 +1296,7 @@ def recommend(request: Request, d: Preferences):
         {k: t[k] for k in fields}
         for t in matching.ranked(catalog, **d.model_dump())[:5]
     ]
+
+
+tour_ops.register(app, staff_only, session, owner)
+analytics_ops.register(app, staff_only)

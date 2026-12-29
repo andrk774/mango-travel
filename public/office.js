@@ -15,6 +15,9 @@ const adminTabs = {
   clients: ["Users", "Клиенты"],
   ops: ["RotateCcw", "Поставщики и сервисы"],
   stats: ["ChartNoAxesCombined", "Аналитика"],
+  metrics: ["ChartNoAxesCombined", "Спрос и доход"],
+  agency: ["ShieldCheck", "Выезды и контроль"],
+  checks: ["Clock3", "Сверка и прогноз"],
 };
 const stamp = (ts) =>
   new Date(ts * 1000).toLocaleString("ru-RU", {
@@ -51,6 +54,9 @@ async function office() {
  <div id="desk"></div>`);
   if (tab === "ops") return controlRoom();
   if (tab === "stats") return statistics();
+  if (tab === "metrics") return travelMetrics();
+  if (tab === "agency") return agency();
+  if (tab === "checks") return operationalChecks();
   $("#desk").innerHTML =
     `<div class="admin-filter"><input type="search" placeholder="Поиск" value="${esc(needle)}" id="filter" aria-label="Поиск">
  ${
@@ -193,7 +199,7 @@ async function openOrder(o) {
  ${errorBlock}<button class="primary full" type="submit">Сохранить</button></form>
  <div class="buttons space"><button class="text" data-a="document" data-id="${o.code}">Заявка и маршрут</button>
  ${o.paying && !o.paid ? `<button class="soft" data-a="checkPay" data-id="${o.code}">Проверить платёж</button>` : ""}</div>
- ${balance(o)}<h3>История статусов</h3>${history.map((h) => `<p>${stamp(h.stamp)} · ${statusNames[h.state]} · ${esc(h.email || "Клиент")}</p>`).join("")}`,
+ ${balance(o)}${opsRequest(o)}<h3>История статусов</h3>${history.map((h) => `<p>${stamp(h.stamp)} · ${statusNames[h.state]} · ${esc(h.email || "Клиент")}</p>`).join("")}`,
     true,
   );
   if(!data.mango_demo) refundForm(o);
@@ -265,6 +271,8 @@ function editTour(t = {}) {
  ${f("Количество ночей", "nights", "type=number min=1 max=90")}${f("Мест на каждый заезд", "capacity", "type=number min=1 max=1000")}</div>
  ${input("Даты через запятую в формате ГГГГ-ММ-ДД", "dates", t.dates?.join(", ") || "", 'placeholder="2027-07-10, 2027-07-20"')}
  <label>Загрузить фото в общую галерею · до 4 МБ<input type="file" id="upload" accept="image/jpeg,image/png,image/webp"></label><small>Используйте только фотографии, которые можно публиковать. Файл добавится в галерею сразу.</small><div class="gallery">${desk.images.map((i) => `<label><input type="radio" name="image" required value="${i}" ${i === t.image ? "checked" : ""}><img src="${photo(i)}" alt="${i}"></label>`).join("")}</div>
+ ${field("Условия отмены для аналитики", '<select name="cancel_rule">'+Object.entries(cancellationRules).map(([k,v])=>option(k,v,t.cancel_rule||"unknown")).join("")+"</select>")}
+ <small>Укажите группу по договору. Изменения касаются только аналитики будущих заявок.</small>
  ${itineraryFields(t)}${text("Программа, каждый день с новой строки", "program", 12000)}
  ${text("Что включено, каждый пункт с новой строки", "includes", 2500)}
  ${data.ai ? '<button type="button" data-a="draft" class="text">Предложить описание с ИИ</button>' : ""}
@@ -328,7 +336,7 @@ function editTour(t = {}) {
     toast("Тур сохранён");
   });
 }
-function csv() {
+async function csv() {
   const labels =
     tab === "orders"
       ? [
@@ -371,9 +379,11 @@ function csv() {
     ],
     { type: "text/csv;charset=utf-8" },
   );
+  const file = "mango-" + tab + ".csv";
+  await api("admin/agency/export", { kind: tab, records: rows.length });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "mango-" + tab + ".csv";
+  a.download = file;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 3000);
 }

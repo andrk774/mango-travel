@@ -1,15 +1,16 @@
 """Integration tests on temporary data. Never contact external services."""
 
+import os
+import secrets
+import subprocess
+import sys
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import os
-import sys
-import secrets
-import subprocess
-import unittest
 from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
 root = Path(__file__).resolve().parents[1]
@@ -17,9 +18,9 @@ sys.path.insert(0, str(root))
 os.environ.update(
     TRAVEL_DEMO="1", COOKIE_SECURE="0", OPENAI_API_KEY="", TRAVEL_DB=":memory:"
 )
+import integrations  # noqa: E402
 import server  # noqa: E402
 import storage  # noqa: E402
-import integrations  # noqa: E402
 
 
 class TestTravel(unittest.TestCase):
@@ -203,9 +204,21 @@ class TestTravel(unittest.TestCase):
             )
 
     def test_ai_and_delivery(self):
+        import json
+
+        def choose(task, data):
+            entry = data["каталог"][0]
+            return json.dumps(
+                {
+                    "offers": [
+                        {k: entry[k] for k in ("id", "start", "price", "services")}
+                    ]
+                }
+            )
+
         with (
             patch.object(integrations, "ai_ready", return_value=True),
-            patch.object(integrations, "generate", return_value="Маршрут") as generate,
+            patch.object(integrations, "generate", side_effect=choose) as generate,
         ):
             self.assertEqual(
                 self.guest.post(
@@ -213,11 +226,11 @@ class TestTravel(unittest.TestCase):
                 ).status_code,
                 403,
             )
-            self.assertEqual(
-                self.guest.post("/api/assistant", json=dict(query="Италия")).json()[
-                    "text"
-                ],
-                "Маршрут",
+            answer = self.guest.post("/api/assistant", json=dict(query="Италия"))
+            self.assertEqual(answer.status_code, 200, answer.text)
+            self.assertIn("₽ за человека", answer.json()["text"])
+            self.assertIn(
+                generate.call_args.args[1]["каталог"][0]["title"], answer.json()["text"]
             )
             self.assertNotIn("phone", str(generate.call_args))
         with (

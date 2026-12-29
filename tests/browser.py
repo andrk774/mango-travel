@@ -25,15 +25,9 @@ with TemporaryDirectory() as tmp:
         assert pw
         proc = None
     else:
-        os.environ.update(
-            TRAVEL_DB=tmp + "/travel.db",
-            TRAVEL_DEMO="1",
-            COOKIE_SECURE="0",
-            OPENAI_API_KEY="",
-        )
-        import storage
+        from isolated_storage import fresh_storage
 
-        storage.setup()
+        storage = fresh_storage(tmp, backups=True)
         pw = secrets.token_urlsafe(18)
         storage.staff("manager@example.org", pw)
         with socket.socket() as sock:
@@ -206,7 +200,7 @@ with TemporaryDirectory() as tmp:
                 click(admin, "sample")
             assert "example-01" in sample.value.path().read_text()
             with admin.expect_response("**/api/admin/jobs/backup") as backup:
-                click(admin, "runJob")
+                admin.click('[data-a="runJob"][data-id="backup"]')
             assert backup.value.ok
             admin.wait_for_selector(".mt-job small:has-text('Успешно')")
             admin.click("[data-id=tours]")
@@ -310,9 +304,11 @@ with TemporaryDirectory() as tmp:
             row.get_by_text("Нет свежего прайса", exact=False).wait_for()
             admin.click("[data-a=tab][data-id=ops]")
             admin.set_input_files("#feed-file", sample.value.path())
-            admin.once("dialog", lambda d: d.accept())
-            with admin.expect_response("**/api/admin/feed") as imported:
-                admin.click("#feed-import button[type=submit]")
+            admin.click("#feed-import button[type=submit]")
+            admin.wait_for_selector("#feed-commit")
+            assert "example-01" in admin.inner_text("#feed-review")
+            with admin.expect_response("**/api/admin/feed?revision=*") as imported:
+                admin.click("#feed-commit button[type=submit]")
             assert imported.value.ok and imported.value.json()["changed"] == 1
             p.goto(url + "/catalog?q=Казань")
             p.click(".tour .photo")

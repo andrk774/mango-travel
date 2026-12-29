@@ -1,12 +1,14 @@
-import os
-import sqlite3
 import hashlib
-import secrets
 import hmac
-import time
+import os
 import re
+import secrets
+import sqlite3
+import time
 from contextlib import contextmanager
 from pathlib import Path
+
+import review_cases
 from catalog import seed
 from upgrades import migrate
 
@@ -55,17 +57,26 @@ def db(write=False):
     try:
         conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
         yield conn
+        if (
+            write
+            and conn.total_changes
+            and conn.execute("SELECT 1 FROM review_dirty LIMIT 1").fetchone()
+        ):
+            review_cases.sync(conn)
         conn.commit()
     finally:
         conn.close()
 
 
 def setup():
+    from compare import SCHEMA as COMPARE_SCHEMA
+    from tour_ops_schema import SCHEMA as OPS_SCHEMA
+
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with db(True) as c:
         c.commit()
         c.execute("PRAGMA journal_mode=WAL")
-        c.executescript(SCHEMA)
+        c.executescript(SCHEMA + COMPARE_SCHEMA + OPS_SCHEMA)
         c.execute("BEGIN IMMEDIATE")
         mode = c.execute("SELECT value FROM metadata WHERE key='demo'").fetchone()
         if not mode:
@@ -77,6 +88,7 @@ def setup():
                 "Режим базы отличается от TRAVEL_DEMO. Укажите отдельный TRAVEL_DB."
             )
         migrate(c, DEMO)
+        review_cases.migrate(c)
         c.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
     DB.chmod(0o600)
 

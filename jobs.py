@@ -74,6 +74,11 @@ def backup(dest):
                 # Restoring a snapshot must not broadcast old queued notifications.
                 dst.execute("UPDATE deliveries SET due=NULL WHERE sent IS NULL")
                 dst.execute("DELETE FROM jobs")
+                # Private transfer photos have a short lifetime. A restored copy
+                # must not expose them or claim to contain a reviewable image.
+                dst.execute("PRAGMA secure_delete=ON")
+                dst.execute("UPDATE travel_followup SET uploaded=NULL,notice=NULL WHERE code IN (SELECT code FROM travel_attachments)")
+                dst.execute("DELETE FROM travel_attachments")
                 dst.commit()
                 if (
                     dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
@@ -106,6 +111,14 @@ def auto_backup():
     return dest
 
 
+def purge():
+    with db(True) as c:
+        removed = c.execute(
+            "DELETE FROM travel_attachments WHERE expires<=?", (now(),)
+        ).rowcount
+    return {"removed": removed}
+
+
 def schedule():
     plan = {}
     interval = int(os.getenv("BACKUP_HOURS", "24"))
@@ -115,6 +128,7 @@ def schedule():
         plan["feed"] = (max(60, int(os.getenv("FEED_INTERVAL", "900"))), supply.sync)
     if ext.pay_ready():
         plan["finance"] = (120, finance.poll)
+    plan["purge"] = (3600, purge)
     return plan
 
 

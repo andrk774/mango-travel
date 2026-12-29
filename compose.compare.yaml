@@ -1,0 +1,13 @@
+# The browser never receives the shared token or the internal endpoint.
+services:
+  web:
+    networks:
+      default: {}
+      compare: {}
+    environment:
+      MANGO_COMPARE_URL: http://mango-bank:8470
+      MANGO_COMPARE_TOKEN: "${MANGO_COMPARE_TOKEN:?Set a dedicated Compare token}"
+networks:
+  compare:
+    external: true
+    name: mango-compare

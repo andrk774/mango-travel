@@ -1,13 +1,16 @@
 """Rates in whole RUB per person, availability is a total allotment per departure."""
 
+import hashlib
 import json
 import os
 import time
 from datetime import date
 from urllib.parse import urlsplit
+
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from storage import db, DEMO
+
+from storage import DEMO, db
 
 TTL = max(60, int(os.getenv("FEED_TTL", "3600")))
 HOLD_MIN = max(1, min(120, int(os.getenv("HOLD_MINUTES", "20"))))
@@ -71,7 +74,29 @@ def inventory(c, exclude=0):
     }
 
 
-def apply_feed(feed):
+def feed_catalog(c):
+    return {
+        t["feed_key"]: dict(t)
+        for t in c.execute("SELECT * FROM tours WHERE feed_key<>''")
+    }
+
+
+def feed_revision(bound, feed):
+    snapshot = {k: [t["id"], t["version"], t["synced_at"]] for k, t in bound.items()}
+    serialized = json.dumps(
+        [snapshot, feed.model_dump()], sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(serialized.encode()).hexdigest()
+
+
+def conflicting_rate(t, stamp, offer):
+    return stamp < t["synced_at"] or (
+        stamp == t["synced_at"]
+        and json.loads(t["rates"]) != offer.model_dump()["rates"]
+    )
+
+
+def apply_feed(feed, revision=None):
     now = int(time.time())
     if not now - TTL < feed.generated_at <= now + 60:
         raise ValueError("Проверьте время формирования прайса.")
@@ -80,10 +105,9 @@ def apply_feed(feed):
         raise ValueError("Повтор кода в прайсе.")
     changed = 0
     with db(True) as c:
-        bound = {
-            t["feed_key"]: dict(t)
-            for t in c.execute("SELECT * FROM tours WHERE feed_key<>''")
-        }
+        bound = feed_catalog(c)
+        if revision is not None and revision != feed_revision(bound, feed):
+            raise ValueError("Данные изменились. Проверьте прайс ещё раз.")
         if not bound.keys() & mapping.keys():
             raise ValueError("Нет совпадений с кодами туров.")
         for key, e in mapping.items():
@@ -91,9 +115,7 @@ def apply_feed(feed):
                 continue
             t = bound[key]
             rates = {d: r.model_dump() for d, r in e.rates.items()}
-            if feed.generated_at < t["synced_at"] or (
-                feed.generated_at == t["synced_at"] and json.loads(t["rates"]) != rates
-            ):
+            if conflicting_rate(t, feed.generated_at, e):
                 raise ValueError(
                     "Уже получен более свежий или другой прайс за это время."
                 )
@@ -112,6 +134,17 @@ def apply_feed(feed):
                 ),
             )
             changed += int(dirty)
+            c.execute("DELETE FROM price_observations WHERE tour_id=?", (t["id"],))
+        # Omission is not the same as an explicitly empty allotment.
+        # A partial file must not overwrite another product's last accepted prices.
+        for key in bound.keys() - mapping.keys():
+            t = bound[key]
+            if t["synced_at"] and t["synced_at"] <= feed.generated_at:
+                c.execute(
+                    """INSERT OR IGNORE INTO price_observations
+                    (tour_id,feed_key,missing_since) VALUES(?,?,?)""",
+                    (t["id"], key, now),
+                )
     return {
         "changed": changed,
         "matched": len(bound.keys() & mapping.keys()),
@@ -167,6 +200,21 @@ def search_samo(q):
     # Read-only. No logging of query strings (OAuth token in the vendor protocol).
     if not samo_enabled() or q.start < date.today():
         raise ValueError()
+    from tour_ops import record_samo
+
+    try:
+        results = _samo_prices(q)
+    except httpx.TransportError:
+        record_samo("offline")
+        raise
+    except (httpx.HTTPError, TypeError, ValueError, KeyError, AttributeError):
+        record_samo("invalid")
+        raise
+    record_samo("offers" if results else "no_offers")
+    return results
+
+
+def _samo_prices(q):
     d = q.start.strftime("%Y%m%d")
     args = dict(
         samo_action="api",

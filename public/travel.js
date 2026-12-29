@@ -296,6 +296,7 @@ function controlRoom() {
     finance: "Сверка с ЮKassa",
     backup: "Резервная копия",
     feed: "Обновление прайса",
+    purge: "Удаление вложений по сроку",
   };
   const tasks = jobs.configured
     .map((n) => {
@@ -307,7 +308,7 @@ function controlRoom() {
  <section class="box"><h2>Прайс поставщика</h2>
  <p>Свяжите тур с кодом в редакторе. Загружайте полный список дат для каждого указанного кода. Пропущенные даты закроются для новых заявок.</p>
  <form id="feed-import"><label>Прайс JSON · до 4 МБ<input type="file" required accept="application/json,.json" id="feed-file"></label>
- ${errorBlock}<button class="primary" type="submit">Импортировать</button>
+ ${errorBlock}<button class="primary" type="submit">Предпросмотр прайса</button>
  <button type="button" class="text" data-a="sample">Скачать пример</button></form>
  <p>${desk.feed ? "Автозагрузка включена" : "Для автозагрузки укажите TRAVEL_FEED_URL на сервере."}</p></section>
  <section class="box"><h2>Обслуживание</h2>${tasks || "Нет включённых задач"}
@@ -324,13 +325,7 @@ function controlRoom() {
     } catch {
       throw Error("Проверьте формат JSON.");
     }
-    if (!confirm("Обновить цены и заменить даты связанных туров в каталоге?"))
-      return;
-    const r = await api("admin/feed", value);
-    await office();
-    toast(
-      `Совпало ${r.matched}, изменено ${r.changed}, неизвестных кодов ${r.unknown}`,
-    );
+    await inspectFeed(value);
   });
   if (desk.samo)
     submit("#samo", async (v) => {

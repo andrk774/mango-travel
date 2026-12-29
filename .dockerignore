@@ -6,3 +6,15 @@
 !licenses/
 !licenses/**
 !requirements.txt
+**/.env*
+**/*.db*
+**/*.sqlite*
+**/*.key
+**/*.pem
+**/*.private.json
+**/secrets
+**/secrets/**
+**/backups
+**/backups/**
+**/orders
+**/orders/**
