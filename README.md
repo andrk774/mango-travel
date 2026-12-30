@@ -2,7 +2,7 @@
 
 Русскоязычный сайт с поиском туров, заявками, кабинетом туриста и рабочим местом сотрудника. В комплекте FastAPI, SQLite с WAL, HTML, CSS, JavaScript, локальные фотографии, шрифты и значки. Специальной сборки фронтенда нет.
 
-[Галерея · 23 снимка](docs/GALLERY.md) · [Скачать сборку](https://github.com/andrk774/mango-travel/releases) · [Быстрый запуск](#quick-start)
+[Галерея · 56 снимков](docs/GALLERY.md) · [Скачать сборку](https://github.com/andrk774/mango-travel/releases) · [Быстрый запуск](#quick-start)
 
 [Бронь, расчёты и сервис поездки](docs/TRIP_SERVICE.md) · 16 сценариев, настройка поставщиков и проверка оплаты.
 
@@ -19,6 +19,18 @@
 | Каталог и фильтры | Очередь заявок |
 |:---:|:---:|
 | [![Каталог и фильтры](docs/screenshots/catalog.png)](docs/screenshots/catalog.png) | [![Очередь заявок](docs/screenshots/admin.png)](docs/screenshots/admin.png) |
+
+### От выбора тура до вылета
+
+| Сравнение трёх туров | Ваучер без сети |
+|:---:|:---:|
+| [<img src="docs/screenshots/trip/compare-group-desktop.png" width="420" alt="Сравнение трёх туров">](docs/screenshots/trip/compare-group-desktop.png) | [<img src="docs/screenshots/trip/voucher-desktop.png" width="420" alt="Ваучер без сети">](docs/screenshots/trip/voucher-desktop.png) |
+
+| Перенос рейса | Учебный расчёт | Место встречи |
+|:---:|:---:|:---:|
+| [<img src="docs/screenshots/trip/flight-decision-mobile.png" width="260" alt="Перенос рейса">](docs/screenshots/trip/flight-decision-mobile.png) | [<img src="docs/screenshots/trip/settled-mobile.png" width="260" alt="Учебный расчёт">](docs/screenshots/trip/settled-mobile.png) | [<img src="docs/screenshots/trip/meeting-mobile.png" width="260" alt="Место встречи">](docs/screenshots/trip/meeting-mobile.png) |
+
+[Ваучер без сети](docs/GALLERY.md#ваучер-без-сети) · [Пауза домашнего интернета](docs/GALLERY.md#пауза-домашнего-интернета) · [Сверка резерва](docs/GALLERY.md#учебный-резерв)
 
 <details>
 <summary>Как выглядит на телефоне</summary>
