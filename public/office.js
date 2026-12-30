@@ -1,4 +1,5 @@
 let desk,
+  officeRevision = 0,
   tab = "orders",
   needle = "",
   stage = "";
@@ -27,6 +28,7 @@ const stamp = (ts) =>
     minute: "2-digit",
   });
 async function office() {
+  const revision = ++officeRevision;
   if (data.role !== "staff") {
     main.innerHTML = wrap(
       noResult(
@@ -41,10 +43,14 @@ async function office() {
     if (!data.role) login(false, true);
     return;
   }
-  desk = await api("admin");
+  const updated = await api("admin");
+  if (revision !== officeRevision || data.role !== "staff") return;
+  desk = updated;
   orders = desk.orders;
+  if (await tripSection("/admin")) return;
   main.innerHTML =
     wrap(`<div class="row title"><h1>Управление турами</h1><button class="soft" data-a="logout">${ic("LogOut", 17)} Выйти</button></div>
+ ${tripNavigation("/admin")}
  <div class="filters admin-tabs">${Object.entries(adminTabs)
    .map(
      ([key, [i, label]]) =>

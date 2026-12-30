@@ -503,7 +503,9 @@ function detail(t) {
  ${mangoCompare.sponsor(t)}<h1>${esc(t.title)}</h1><p class="lead">${esc(t.description)}</p></section>
  <aside class="box booking"><h2><span id="unit">${money(fare(t, first))}</span> <small>/ чел.</small></h2>
  ${
-   dates.length
+   t.search_only
+     ? '<p role="status">Пока доступен только поиск. Проверяем отмену брони у поставщика.</p>'
+     : dates.length
      ? `${mangoCompare.dates}<form id="choose">${field("Дата начала", `<select name="start">${dates.map(([d, n]) => option(d, dateLabel(d, true) + " · " + money(fare(t, d)) + " · " + plural(n, ["место", "места", "мест"]), first)).join("")}</select>`)}
  ${field("Туристы", countSelect(filters.people))}
  <div id="mc-price" aria-live="polite"></div><div class="row bill"><b>Итого</b><b id="total"></b></div>${errorBlock}<button type="submit" class="primary full">Оставить заявку ${ic("ArrowRight", 18)}</button></form>
@@ -514,7 +516,7 @@ function detail(t) {
  <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}<h2>В стоимость входит</h2>${bullets(t.includes)}
  <p>Дорога до места встречи и обратно, визы и личные расходы оплачиваются отдельно, если в описании не указано иное.</p></section></div>`);
   if (window.L) initRoute(t);
-  if (dates.length) {
+  if (dates.length && !t.search_only) {
     const f = $("#choose");
     const wanted = params.get("start") || filters.date;
     if (wanted && !(t.slots[wanted] > 0)) {
@@ -691,16 +693,21 @@ function login(register = false, staff = false) {
 }
 function orderHTML(o) {
   return `<article class="box order"><div class="row"><b>${o.code}</b>${badge(o)}</div><h2>${esc(o.title)}</h2><p>${dateLabel(o.start, true)} · ${people(o.people)} · ${money(o.total)}</p>
+ ${o.net !== o.total ? `<p><strong>С учётом корректировок · ${money(o.net)}</strong></p><p>Нужна сверка с менеджером. Корректировка документа не подтверждает возврат денег.</p>` : ""}
  ${mangoCompare.policy(o)}${window.opsReminders(o)}${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
  <div class="buttons"><button class="soft" data-a="document" data-id="${o.code}">${ic("Printer", 16)} Маршрут и заявка</button>
  ${["new", "contact"].includes(o.state) ? `<button class="text" data-a="cancel" data-id="${o.code}">Отменить заявку</button>` : ""}
- ${data.payment && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
+ ${data.payment && o.net === o.total && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
 }
 async function account() {
   orders = await api("mine");
+  const guestBilling = !data.role && orders.length > 0;
+  const sectionAllowed = data.role || (guestBilling && params.get("section") === "suppliers");
+  if (sectionAllowed && !params.has("return") && await tripSection("/account")) return;
   main.innerHTML =
     wrap(`<div class="row title"><h1>Мои заявки</h1><div class="buttons">${data.role === "staff" ? link("/admin", "Панель сотрудника", "soft") : ""}${data.role ? '<button data-a="logout" class="text">Выйти</button>' : '<button data-a="login" class="soft">Войти</button>'}</div></div>
  <p>${data.role ? esc(data.email) : "Показаны гостевые заявки этого браузера. Чтобы отслеживать их на других устройствах, войдите или зарегистрируйтесь здесь."}</p>
+ ${data.role || guestBilling ? tripNavigation("/account") : ""}
  ${orders.length ? orders.map(orderHTML).join("") : noResult("Luggage", "Заявок пока нет", "Найдите интересный маршрут в каталоге.", link("/catalog", "Каталог туров", "primary"))}`);
   const code = params.get("return");
   if (code && data.payment && orders.some((o) => o.code === code)) {
@@ -752,4 +759,5 @@ function match() {
   );
   submit("#match", smarterMatch());
   if (data.ai) bindRouteAssistant();
+  if (data.role === "client") window.attachTravelHandoff(dlg);
 }

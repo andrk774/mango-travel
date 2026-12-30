@@ -312,6 +312,21 @@ with TemporaryDirectory() as tmp:
             assert imported.value.ok and imported.value.json()["changed"] == 1
             p.goto(url + "/catalog?q=Казань")
             p.click(".tour .photo")
+            p.get_by_text("Пока доступен только поиск", exact=False).wait_for()
+            assert not p.locator("#choose").count()
+            admin.goto(url + "/admin?section=suppliers")
+            for name, value in {
+                "booking": "1",
+                "cancellation": "2",
+                "refund": "3",
+                "contact": "Дежурный",
+            }.items():
+                admin.fill(f'[data-operation="passport"] [name={name}]', value)
+            admin.click('[data-operation="passport"] button')
+            admin.click('[data-operation="check"] button')
+            admin.get_by_text("Проверка отмены пройдена", exact=True).wait_for()
+            admin.goto(url + "/admin")
+            p.reload()
             assert "109800" in "".join(p.inner_text("#total").split())
             p.click("#choose [type=submit]")
             p.fill("#book [name=name]", "Проверка отмены")
@@ -328,10 +343,15 @@ with TemporaryDirectory() as tmp:
             p.wait_for_selector(".cancelled")
             assert p.locator(".confirmed").count() == 1
             admin.click("[data-a=tab][data-id=orders]")
+            # The already open orders tab still shows the pre-booking snapshot
+            # until the admin request completes. Filter only the refreshed list.
+            expect(admin.locator("#list")).to_contain_text("Проверка отмены")
             admin.select_option("#stage", "cancelled")
-            assert "Проверка отмены" in admin.inner_text("#list")
+            expect(admin.locator("#list")).to_contain_text("Проверка отмены")
+            expect(admin.locator("#list")).not_to_contain_text("Тестовый клиент")
             admin.select_option("#stage", "mine")
-            assert "Тестовый клиент" in admin.inner_text("#list")
+            expect(admin.locator("#list")).to_contain_text("Тестовый клиент")
+            expect(admin.locator("#list")).not_to_contain_text("Проверка отмены")
             with admin.expect_download() as csv:
                 click(admin, "export")
             assert "Проверка отмены" not in csv.value.path().read_text()

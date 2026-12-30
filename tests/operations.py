@@ -34,6 +34,26 @@ class Operations(unittest.TestCase):
         self.assertEqual(res.status_code, 200, res.text)
         self.t["version"] += 1
 
+    def certify(self, name):
+        response = self.manager.post(
+            "/api/admin/suppliers/passport",
+            json={
+                "supplier": name,
+                "revision": 0,
+                "booking": "1",
+                "cancellation": "1",
+                "refund": "1",
+                "contact": "Отель",
+                "ceiling": 70000,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        checked = self.manager.post(
+            "/api/admin/suppliers/check",
+            json={"supplier": name, "revision": response.json()["revision"]},
+        )
+        self.assertEqual(checked.status_code, 200, checked.text)
+
     def manager_order(self):
         return self.manager.get("/api/admin").json()["orders"][0]
 
@@ -64,6 +84,7 @@ class Operations(unittest.TestCase):
     def test_partner_import(self):
         d = self.t["dates"][0]
         self.tour(supplier="Пример", feed_key="RU1")
+        self.certify("Пример")
         self.assertNotIn(
             self.t["id"], [t["id"] for t in self.guest.get("/api/home").json()["tours"]]
         )
@@ -373,6 +394,7 @@ class Operations(unittest.TestCase):
 
     def test_feed_identity_and_freshness(self):
         self.tour(supplier="Оператор", feed_key="ONE")
+        self.certify("Оператор")
         day = self.t["dates"][0]
         req = dict(
             generated_at=int(time.time()),

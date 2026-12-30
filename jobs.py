@@ -12,6 +12,7 @@ import storage
 from storage import db
 import integrations as ext
 import supply
+import travel_service
 import finance
 
 
@@ -79,6 +80,8 @@ def backup(dest):
                 dst.execute("PRAGMA secure_delete=ON")
                 dst.execute("UPDATE travel_followup SET uploaded=NULL,notice=NULL WHERE code IN (SELECT code FROM travel_attachments)")
                 dst.execute("DELETE FROM travel_attachments")
+                # Never reactivate single-use chat numbers after a restore.
+                dst.execute("DELETE FROM trip_handoff")
                 dst.commit()
                 if (
                     dst.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
@@ -113,6 +116,7 @@ def auto_backup():
 
 def purge():
     with db(True) as c:
+        c.execute("DELETE FROM trip_handoff WHERE expires<=?", (now(),))
         removed = c.execute(
             "DELETE FROM travel_attachments WHERE expires<=?", (now(),)
         ).rowcount
@@ -194,6 +198,10 @@ def loop(stop):
         try:
             for _ in range(8):
                 if stop.is_set() or not deliver():
+                    break
+            # Local, bounded batch work leaves urgent booking requests independent.
+            for _ in range(5):
+                if stop.is_set() or not travel_service.process_batch():
                     break
             for name in schedule():
                 if stop.is_set():

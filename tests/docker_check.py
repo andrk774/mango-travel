@@ -1,20 +1,23 @@
 """Exercise the already built image using fresh volumes and no local .env or secrets."""
 
-from io import BytesIO
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import os
+import re
 import secrets
-import shutil
 import subprocess
 import sys
 import tarfile
 import time
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-IMAGE = "mango-travel:0.2.1"
+TAG = os.getenv("TRAVEL_TEST_TAG", "0.2.1")
+if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", TAG):
+    raise ValueError("Invalid local Travel image tag")
+IMAGE = "mango-travel:" + TAG
 
 # Mount no host directories. Only tests are supplied, the application comes from the image.
 SUITES = """
@@ -26,7 +29,7 @@ for path in Path("/app").iterdir():
         Path(path.name).symlink_to(path)
 with tarfile.open(mode="r|",fileobj=sys.stdin.buffer) as tar:
     tar.extractall(filter="data")
-for suite in ("api","operations","payments","restart"):
+for suite in ("api","operations","payments","restart","test_supplier_safety","test_travel_service"):
     subprocess.run([sys.executable,"tests/"+suite+".py"],check=True)
 """
 
@@ -55,7 +58,14 @@ print("PASS restored database, orders, media, no inherited sessions")
 def suites():
     buffer = BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as tar:
-        for name in ("api", "operations", "payments", "restart"):
+        for name in (
+            "api",
+            "operations",
+            "payments",
+            "restart",
+            "test_supplier_safety",
+            "test_travel_service",
+        ):
             path = "tests/" + name + ".py"
             tar.add(ROOT / path, arcname=path)
     subprocess.run(
@@ -85,7 +95,11 @@ def suites():
 
 def verify(folder):
     project = "mtqa" + secrets.token_hex(8)
-    shutil.copyfile(ROOT / "compose.yaml", folder / "compose.yaml")
+    (folder / "compose.yaml").write_text(
+        (ROOT / "compose.yaml")
+        .read_text()
+        .replace("image: mango-travel:0.2.1", "image: " + IMAGE)
+    )
     (folder / ".env").write_text(
         "TRAVEL_PORT=0\nTRAVEL_DEMO=1\nTRAVEL_ORIGIN=https://travel.example.org\nCOOKIE_SECURE=0\nTRAVEL_COOKIE_NAME=mt_qa\n"
     )

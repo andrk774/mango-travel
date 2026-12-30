@@ -14,7 +14,6 @@ from urllib.parse import urlparse
 from fastapi import Body, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
@@ -28,9 +27,11 @@ import jobs
 import matching
 import mini
 import seo
+import supplier_safety
 import supply
 import tour_ops
 import travel_metrics
+import travel_service
 from catalog import CATEGORIES
 from storage import BASE, DEMO, IMAGES, db, hash_password, matches, setup, valid_email
 
@@ -47,7 +48,6 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-app.mount("/static", StaticFiles(directory=BASE / "public"), name="static")
 COOKIE = os.getenv("TRAVEL_COOKIE_NAME", "mt_sid")
 if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", COOKIE):
     raise RuntimeError("Проверьте имя cookie TRAVEL_COOKIE_NAME.")
@@ -160,6 +160,13 @@ def session(req, c):
     return dict(s) if s else dict(digest=None, user_id=None, email=None, role=None)
 
 
+app.mount(
+    "/static",
+    travel_service.LicensedStaticFiles(directory=BASE / "public", session=session),
+    name="static",
+)
+
+
 def issue(c, response, req, uid=None, ttl=2592000):
     token = secrets.token_urlsafe(32)
     digest = hashlib.sha256(token.encode()).hexdigest()
@@ -192,6 +199,8 @@ def get(c, query, *params):
 
 def tours(c, all_rows=False):
     used = supply.inventory(c)
+    restricted = set() if all_rows else travel_service.restricted_photos(c)
+    checked = supplier_safety.ready(c)
     promos = {} if all_rows else tour_ops.promotions(c)
     rows = []
     for row in c.execute(
@@ -200,6 +209,8 @@ def tours(c, all_rows=False):
         + "ORDER BY featured DESC,id"
     ):
         t = dict(row)
+        if t["image"] in restricted:
+            t["image"] = travel_service.PLACEHOLDER
         for field in ("dates", "rates", "points"):
             t[field] = json.loads(t[field])
         expired = supply.stale(t, now())
@@ -213,6 +224,8 @@ def tours(c, all_rows=False):
         else:
             for k in ("feed_key", "synced_at", "cancel_rule"):
                 t.pop(k)
+        if not all_rows and t["supplier"] and supplier_safety.key(t["supplier"]) not in checked:
+            t["search_only"] = True
         if t["id"] in promos:
             t["promo"] = promos[t["id"]]
         if all_rows or t["slots"]:
@@ -535,6 +548,7 @@ def compare_events(
 
 def checked_trip(c, d):
     t = get(c, "SELECT * FROM tours WHERE id=? AND active=1", d.tour_id)
+    supplier_safety.require_passport(c, t["supplier"])
     if d.version != t["version"]:
         fail("Условия тура изменились. Обновите страницу.", 409)
     start = d.start.isoformat()
@@ -682,6 +696,7 @@ def mine(request: Request):
         return [
             dict(
                 o,
+                net=travel_service.net(c, o),
                 ops=tour_ops.reminders(c, dict(o)),
                 policy=compare.policy_summary(c, o["code"]),
             )
@@ -776,6 +791,7 @@ def change(code: str, d: Change, request: Request):
         ):
             fail("Менеджер не найден.")
         reference = fields.get("reference", o["reference"])
+        supplier_safety.check_transition(c, o, d.state, reference)
         if o["state"] in ("confirmed", "completed") and o["reference"] != reference:
             fail("Нельзя изменить номер подтверждённой брони.", 409)
         if d.state != o["state"]:
@@ -895,6 +911,10 @@ def process_payment(code, request, *, check_only):
             }
         if order["state"] != "confirmed":
             fail("Ожидайте подтверждения.")
+        # Finance verifies provider callbacks against the immutable invoice total.
+        # Never issue that invoice again after the accounting documents diverge.
+        if not check_only and travel_service.net(c, order) != order["total"]:
+            fail("Стоимость изменена. До оплаты нужна сверка с менеджером.", 409)
         mango = ext.backend() == "mango-demo"
         if mango and order["total"] > 1000000:
             fail("Учебный счёт ограничен 1 000 000 ₽.")
@@ -914,6 +934,7 @@ def process_payment(code, request, *, check_only):
         ):
             fail("Заявка закреплена за другим способом оплаты.", 409)
         if not order["pay_key"]:
+            supplier_safety.bind_payee(c, order)
             order["pay_key"] = ("travel-" if mango else "") + secrets.token_hex(16)
             order["payment_started"] = now()
             receipt = finance.receipt(order, order["total"]) if not DEMO else None
@@ -1061,6 +1082,9 @@ def site(request: Request, tid: int | None = None):
         title = t["title"] + " — Mango Travel"
         desc = t["description"][:185]
         cover = t["image"]
+    with db() as c:
+        if cover in travel_service.restricted_photos(c):
+            cover = travel_service.PLACEHOLDER
     if cover.startswith("upload-"):
         cover_url = "/media/" + cover
     else:
@@ -1089,8 +1113,10 @@ def site(request: Request, tid: int | None = None):
 
 
 @app.get("/media/{key}")
-def image(key: str):
+def image(request: Request, key: str):
     with db() as c:
+        if key == travel_service.PLACEHOLDER or travel_service.hidden_from(c, request, session, key):
+            return travel_service.fallback_photo()
         row = get(c, "SELECT content FROM media WHERE id=?", key)
     return Response(row["content"], media_type="image/webp")
 
@@ -1269,6 +1295,16 @@ def document(request: Request, code: str, kind: str):
             fail("Сначала подтвердите бронь.", 409)
     cal = kind == "calendar"
     payload = documents.calendar(o) if cal else documents.pdf(o, kind)
+    if kind == "voucher":
+        # Validate status and ownership again after rendering the PDF.
+        with db(True) as c:
+            fresh = get(c, "SELECT * FROM orders WHERE code=?", code)
+            current = session(request, c)
+            if not owner(current, fresh) and current["role"] != "staff":
+                fail("Недостаточно прав.", 403)
+            if fresh["version"] != o["version"] or fresh["state"] not in ("confirmed", "completed"):
+                fail("Статус брони изменился. Обновите страницу.", 409)
+            supplier_safety.issue_voucher(c, code)
     name = code + "-" + kind + (".ics" if cal else ".pdf")
     return Response(
         payload,
@@ -1300,3 +1336,5 @@ def recommend(request: Request, d: Preferences):
 
 tour_ops.register(app, staff_only, session, owner)
 analytics_ops.register(app, staff_only)
+supplier_safety.register(app, staff_only, session, owner)
+travel_service.register(app, staff_only, session, owner)

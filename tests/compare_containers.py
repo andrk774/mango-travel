@@ -1,6 +1,7 @@
 """Run with both :compare-local images built. No host ports, .env or existing DB."""
 
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -35,6 +36,9 @@ with httpx.Client(base_url="http://127.0.0.1:8312",headers={"X-Mango":"1"},trust
 
 
 def run():
+    tag = os.getenv("COMPARE_TEST_TAG", "compare-local")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", tag):
+        raise ValueError("Invalid local test image tag")
     network = "mc-test-" + secrets.token_hex(7)
     env = {
         k: os.environ[k]
@@ -61,7 +65,7 @@ def run():
             )
             (folder / "test.yaml").write_text(f"""services:
   web:
-    image: mango-{service}:compare-local
+    image: mango-{service}:{tag}
     restart: "no"
     ports: !reset []
     volumes: !reset []

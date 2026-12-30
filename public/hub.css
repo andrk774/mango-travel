@@ -1,0 +1,28 @@
+.mango-hub {
+  --hub-accent: #00685c;
+  --hub-muted: #52647c;
+  color: #182743;
+  margin: 18px 0 30px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.mango-hub * {min-width:0; max-width:100%; box-sizing:border-box}
+.hub-grid {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;align-items:start}
+.hub-line,.hub-nav {display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.hub-card {padding:clamp(14px,2vw,24px);border-radius:21px;background:white;border:1px solid #dce5ef;box-shadow:0 4px 20px #173f6510}
+.hub-muted {color:var(--hub-muted);font-size:0.91em}
+.mango-hub :is(h2,h3,h4,p){margin:0 0 12px;line-height:1.36}
+.mango-hub h2 {font-size:1.27em}
+.mango-hub h3 {font-size:1.1em}
+.mango-hub form {display:grid;gap:12px;align-content:start}
+.mango-hub form+form {margin-top:18px}
+.mango-hub :is(button, .btn, a.soft, summary) {cursor:pointer;white-space:normal;line-height:1.4;overflow-wrap:anywhere;min-height:42px;}
+.mango-hub summary {font-weight:700;color:var(--hub-accent);padding-block:10px}
+.mango-hub :is(input:not([type=checkbox],[type=radio]),select,textarea) {display:block;width:100%;border:1px solid #cbd7e5;border-radius:12px;margin-top:4px;padding:10px 12px;background:#fafcff;font:inherit;color:#182743}
+.mango-hub input:is([type=checkbox],[type=radio]) {width:18px;height:18px;accent-color:var(--hub-accent);vertical-align:middle}
+.mango-hub :focus-visible {outline:3px solid #db8130;outline-offset:2px}
+.mango-hub [role=alert]:not(:empty) {color:#942b3b;background:#fff2f5;border-radius:12px;padding:12px}
+.hub-nav{margin:12px 0 18px}
+.hub-nav a {display:inline-flex;padding:11px 15px;border:1px solid #d9e5ee;color:var(--hub-accent);border-radius:16px;font-weight:700;background:white;text-decoration:none}
+.hub-nav a[aria-current=page] {background:var(--hub-accent);color:#fff}
+@media(max-width:520px){.hub-nav{gap:7px}.hub-nav a{font-size:14px;padding:9px 12px}.mango-hub .hub-grid{grid-template-columns:minmax(0,1fr)}}
