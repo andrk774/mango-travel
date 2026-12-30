@@ -26,3 +26,7 @@
 .hub-nav a {display:inline-flex;padding:11px 15px;border:1px solid #d9e5ee;color:var(--hub-accent);border-radius:16px;font-weight:700;background:white;text-decoration:none}
 .hub-nav a[aria-current=page] {background:var(--hub-accent);color:#fff}
 @media(max-width:520px){.hub-nav{gap:7px}.hub-nav a{font-size:14px;padding:9px 12px}.mango-hub .hub-grid{grid-template-columns:minmax(0,1fr)}}
+
+.mango-hub [hidden] {display:none !important}
+.mango-hub .hub-card output:not(:empty) {padding:10px 12px;background:#e2f7ee;color:#00584e;border-radius:12px}
+.mango-hub textarea[readonly] {resize:vertical;line-height:1.4}

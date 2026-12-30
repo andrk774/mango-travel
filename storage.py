@@ -73,12 +73,20 @@ def setup():
     from supplier_safety import SCHEMA as SUPPLIER_SCHEMA
     from tour_ops_schema import SCHEMA as OPS_SCHEMA
     from travel_service import SCHEMA as SERVICE_SCHEMA
+    from trip_options import SCHEMA as OPTIONS_SCHEMA
 
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with db(True) as c:
         c.commit()
         c.execute("PRAGMA journal_mode=WAL")
-        c.executescript(SCHEMA + COMPARE_SCHEMA + OPS_SCHEMA + SUPPLIER_SCHEMA + SERVICE_SCHEMA)
+        c.executescript(
+            SCHEMA
+            + COMPARE_SCHEMA
+            + OPS_SCHEMA
+            + SUPPLIER_SCHEMA
+            + SERVICE_SCHEMA
+            + OPTIONS_SCHEMA
+        )
         c.execute("BEGIN IMMEDIATE")
         mode = c.execute("SELECT value FROM metadata WHERE key='demo'").fetchone()
         if not mode:

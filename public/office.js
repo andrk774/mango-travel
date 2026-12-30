@@ -137,7 +137,7 @@ function current() {
           ["new", "contact", "confirmed"].includes(o.state)) ||
         (stage === "mine" && o.manager === data.email) ||
         (stage === "held" && o.hold_until > tsNow()) ||
-        (stage === "unpaid" && o.state === "confirmed" && !o.paid)) &&
+        (stage === "unpaid" && o.state === "confirmed" && !o.paid && !o.hold?.settled)) &&
       norm(
         [
           o.name,

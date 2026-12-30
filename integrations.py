@@ -218,7 +218,7 @@ def payment(order):
     )
 
 
-def bot_reply(chat, results):
+def bot_reply(chat, results, *, review_pause=False):
     origin = env("TRAVEL_ORIGIN").rstrip("/")
     links = [
         [
@@ -226,6 +226,25 @@ def bot_reply(chat, results):
             {"text": "Мои заявки", "url": origin + "/account"},
         ]
     ]
+    text = (
+        "Mango Travel · Выберите тур или напишите название страны. Цены указаны за человека."
+        if results
+        else "Совпадений нет. Попробуйте другое направление или откройте каталог."
+    )
+    if review_pause:
+        text = (
+            "Расписание поездки изменилось. Проверьте даты паузы домашнего интернета. Договор не менялся.\n\n"
+            + text
+        )
+        links.insert(
+            0,
+            [
+                {
+                    "text": "Пересмотреть паузу",
+                    "web_app": {"url": origin + "/mini?section=service"},
+                }
+            ],
+        )
     for t in results:
         links.append(
             [
@@ -240,9 +259,7 @@ def bot_reply(chat, results):
             "https://api.telegram.org/bot" + env("TG_BOT_TOKEN") + "/sendMessage",
             json={
                 "chat_id": chat,
-                "text": "Mango Travel · Выберите тур или напишите название страны. Цены указаны за человека."
-                if results
-                else "Совпадений нет. Попробуйте другое направление или откройте каталог.",
+                "text": text,
                 "reply_markup": {"inline_keyboard": links},
             },
             timeout=6,

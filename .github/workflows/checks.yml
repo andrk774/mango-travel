@@ -33,6 +33,7 @@ jobs:
           python tests/test_analytics_ops.py
           python tests/test_supplier_safety.py
           python tests/test_travel_service.py
+          python tests/test_trip_options.py
           python -m pytest -q tests/test_document_freshness.py tests/test_storage_isolation.py
       - name: Catalog lifecycle in a local browser
         run: |
@@ -42,5 +43,6 @@ jobs:
           python tests/analytics_ops_browser.py
           python tests/supplier_browser.py
           python tests/travel_service_browser.py
+          python tests/trip_options_browser.py
       - name: Check image layers with synthetic credentials
         run: python tests/check_image.py

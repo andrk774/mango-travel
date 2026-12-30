@@ -4,6 +4,7 @@ A cost allocation is a separate, append-only statement. It never mutates
 the price of an accepted order, its payment intent or its original voucher.
 """
 
+import base64
 import hashlib
 import json
 import re
@@ -21,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 
 import storage
 import supply
+import trip_options
 from storage import db
 
 SCHEMA = """
@@ -194,6 +196,8 @@ def write_doc(c, o, event, kind, label, amount, total, actor):
     # The caller holds BEGIN IMMEDIATE across the read and insertion.
     # Replaying a previously committed document never reaches this check.
     if amount < 0:
+        held = trip_options.hold(c, o["code"])
+        require(not held or not held["settled"], "Учебный расчёт уже закрыт.", 409)
         require(
             not awaiting_payment(o),
             "Дождитесь сверки начатой оплаты перед изменением суммы.",
@@ -307,9 +311,23 @@ def service_state(c, o, staff):
             (code, staff),
         )
     ]
+    held = trip_options.hold(c, code)
     return {
         "code": code,
         "total": o["total"],
+        "hold": held,
+        "can_reserve": bool(
+            storage.DEMO
+            and not staff
+            and o["state"] == "confirmed"
+            and not (held or o["pay_key"] or o["payment"] or o["paid"])
+            and not c.execute(
+                "SELECT 1 FROM metadata WHERE key=?", ("route:" + code,)
+            ).fetchone()
+        ),
+        "pause": trip_options.pause_view(c, o)
+        if not staff and o["state"] == "confirmed"
+        else None,
         "start": o["start"],
         "title": o["title"],
         "state": o["state"],
@@ -467,6 +485,80 @@ def register(app, staff_only, session, owner):
     _register_documents(app, staff_only, session, owner)
     _register_service(app, staff_only, session, owner)
     _register_work(app, staff_only, session, owner)
+    _register_options(app, staff_only, session, owner)
+
+
+def vault_id(s):
+    # Session-bound, public storage namespace. Never used for authentication.
+    if s["role"] == "client":
+        return hashlib.sha256(("travel-vault:" + s["digest"]).encode()).hexdigest()
+    return None
+
+
+def _register_options(app, staff_only, session, owner):
+    @app.post("/api/trip/{code}/reserve")
+    def reserve(request: Request, code: str, d: trip_options.ConfirmedAmount):
+        require(storage.DEMO)
+        require(d.consent, "Подтвердите учебный резерв.", 422)
+        with db(True) as c:
+            s = session(request, c)
+            o = active_booking(c, s, code, owner)
+            return trip_options.reserve(c, o, s["user_id"], d.amount, net(c, o))
+
+    @app.post("/api/trip/{code}/settle")
+    def settle(request: Request, code: str, d: trip_options.ConfirmedAmount):
+        require(storage.DEMO)
+        require(d.consent, "Подтвердите итоговую сумму.", 422)
+        with db(True) as c:
+            uid = staff_only(request, c)
+            o = order(c, code)
+            confirmed(o)
+            return trip_options.settle(c, o, uid, d.amount, net(c, o))
+
+    @app.post("/api/trip/{code}/pause")
+    def pause(request: Request, code: str, d: trip_options.Pause):
+        with db(True) as c:
+            o = active_booking(c, session(request, c), code, owner)
+            return trip_options.prepare_pause(c, o, d)
+
+    @app.post("/api/trip/{code}/pause/remove")
+    def forget(request: Request, code: str, d: trip_options.DraftVersion):
+        with db(True) as c:
+            o = active_booking(c, session(request, c), code, owner)
+            trip_options.remove_pause(c, o, d)
+            return {"ok": True}
+
+    @app.post("/api/trip/{code}/offline")
+    def offline(request: Request, code: str):
+        from documents import pdf
+        from supplier_safety import issue_voucher
+
+        with db() as c:
+            s = session(request, c)
+            o = active_booking(c, s, code, owner)
+        # PDF rendering is outside the write transaction. Revalidate the owner,
+        # session and document version before releasing any data to the client.
+        payload = pdf(o, "voucher")
+        with db(True) as c:
+            fresh = session(request, c)
+            current = active_booking(c, fresh, code, owner)
+            require(
+                fresh["digest"] == s["digest"] and current["version"] == o["version"],
+                "Сессия или бронь изменилась. Обновите страницу.",
+                409,
+            )
+            issue_voucher(c, code)
+            return {
+                "vault": vault_id(fresh),
+                "checked": now(),
+                "code": code,
+                "title": o["title"],
+                "route": o["route"],
+                "departure": urgent_answer(c, o, "departure"),
+                "meeting": meeting_for(c, o),
+                "support": o["support"],
+                "pdf": base64.b64encode(payload).decode("ascii"),
+            }
 
 
 def _register_documents(app, staff_only, session, owner):
@@ -906,7 +998,10 @@ def _register_work(app, staff_only, session, owner):
         try:
             with db() as c:
                 o = active_booking(c, session(request, c), code, owner)
-                return {"answer": urgent_answer(c, o, d.topic)}
+                answer = urgent_answer(c, o, d.topic)
+                if d.topic == "departure" and trip_options.pause_view(c, o)["review"]:
+                    answer += ". Пересмотрите даты паузы домашнего интернета. Договор не менялся."
+                return {"answer": answer}
         finally:
             URGENT.release()
 

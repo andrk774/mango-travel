@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Документы без сети · Mango Travel</title>
+  <link rel="stylesheet" href="/static/site.css">
+  <link rel="stylesheet" href="/static/hub.css">
+</head>
+<body>
+<main class="wrap mango-hub">
+  <section class="hub-card">
+    <p><b>Mango Travel</b></p>
+    <h1>Документы без сети</h1>
+    <p>Для просмотра актуальных дат и заявок необходимо подключение к сети.</p>
+    <p role="status" id="status">Проверяем локальную копию…</p>
+    <form id="unlock" hidden>
+      <label>Пароль от копии<input type="password" required maxlength="128" autocomplete="off"></label>
+      <button class="primary">Открыть ваучер</button>
+    </form>
+    <div id="document" hidden>
+      <h2 id="title"></h2>
+      <p id="route"></p>
+      <p id="meeting"></p>
+      <p id="support"></p>
+      <p><a class="text" id="download">Скачать сохранённый ваучер PDF</a></p>
+      <p class="hub-muted">Загруженные вручную файлы останутся на устройстве и после выхода.</p>
+      <button class="soft" id="lock">Закрыть документ</button>
+    </div>
+    <button class="text" id="remove" hidden>Удалить локальную копию</button>
+    <p><a href="/account?section=service">Вернуться в сервис поездки</a></p>
+  </section>
+</main>
+<script src="/static/trip-vault.js"></script>
+<script src="/static/offline.js"></script>
+</body></html>

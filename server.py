@@ -32,6 +32,7 @@ import supply
 import tour_ops
 import travel_metrics
 import travel_service
+import trip_options
 from catalog import CATEGORIES
 from storage import BASE, DEMO, IMAGES, db, hash_password, matches, setup, valid_email
 
@@ -247,6 +248,7 @@ def home(request: Request):
             tours=tours(c),
             categories=CATEGORIES,
             role=s["role"],
+            vault=travel_service.vault_id(s),
             email="Telegram" if s.get("telegram_id") else s["email"],
             telegram=bool(s.get("telegram_id")),
             tiles=map_tiles(),
@@ -697,6 +699,7 @@ def mine(request: Request):
             dict(
                 o,
                 net=travel_service.net(c, o),
+                hold=trip_options.hold(c, o["code"]),
                 ops=tour_ops.reminders(c, dict(o)),
                 policy=compare.policy_summary(c, o["code"]),
             )
@@ -709,7 +712,7 @@ def admin(request: Request):
     with db(True) as c:
         employee = staff_only(request, c)
         orders = [
-            dict(o)
+            dict(o, hold=trip_options.hold(c, o["code"]))
             for o in c.execute(
                 f"SELECT {VIEW},name,phone,email,message,memo,manager,follow_up,cost,expense,reference,consent_version,pay_key IS NOT NULL AS paying FROM orders ORDER BY id DESC"
             )
@@ -795,6 +798,7 @@ def change(code: str, d: Change, request: Request):
         if o["state"] in ("confirmed", "completed") and o["reference"] != reference:
             fail("Нельзя изменить номер подтверждённой брони.", 409)
         if d.state != o["state"]:
+            trip_options.transition(c, o, d.state, s["user_id"])
             if d.state not in STATES[o["state"]]:
                 fail("Недопустимый переход.")
             if (
@@ -901,6 +905,10 @@ def process_payment(code, request, *, check_only):
         order = get(c, "SELECT * FROM orders WHERE code=?", code)
         if not owner(s, order) and not (s["role"] == "staff" and order["pay_key"]):
             fail("Недостаточно прав.", 403)
+        if held := trip_options.hold(c, code):
+            if check_only:
+                return {"paid": False, "status": "demo-hold", "hold": held}
+            fail("Бронь использует учебный резерв. Откройте сервис поездки.", 409)
         if order["paid"]:
             return {"paid": True}
         # Returning from checkout (even via a stale URL) must never initiate a charge.
@@ -1190,6 +1198,7 @@ def telegram(request: Request, update: dict):
             "INSERT OR IGNORE INTO limits VALUES(?,?,1)", (key, now() + 86400)
         ).rowcount:
             return dict(ok=True)
+        reminder = trip_options.bot_reminder(c, chat["id"])
         results = [
             t
             for t in tours(c)
@@ -1200,7 +1209,7 @@ def telegram(request: Request, update: dict):
         tour["price"] = min(
             supply.rate(tour, d)["price"] for d, n in tour["slots"].items() if n
         )
-    if not ext.bot_reply(chat["id"], results):
+    if not ext.bot_reply(chat["id"], results, review_pause=reminder):
         with db(True) as c:
             c.execute("DELETE FROM limits WHERE k=?", (key,))
         fail("Попробуйте позже.", 503)

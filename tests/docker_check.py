@@ -29,7 +29,7 @@ for path in Path("/app").iterdir():
         Path(path.name).symlink_to(path)
 with tarfile.open(mode="r|",fileobj=sys.stdin.buffer) as tar:
     tar.extractall(filter="data")
-for suite in ("api","operations","payments","restart","test_supplier_safety","test_travel_service"):
+for suite in ("api","operations","payments","restart","test_supplier_safety","test_travel_service","test_trip_options"):
     subprocess.run([sys.executable,"tests/"+suite+".py"],check=True)
 """
 
@@ -65,6 +65,7 @@ def suites():
             "restart",
             "test_supplier_safety",
             "test_travel_service",
+            "test_trip_options",
         ):
             path = "tests/" + name + ".py"
             tar.add(ROOT / path, arcname=path)

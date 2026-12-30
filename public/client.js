@@ -47,8 +47,18 @@ const statusNames = {
   completed: "Завершена",
   cancelled: "Отменена",
 };
-const badge = (o) =>
-  `<span class="pill ${o.state}">${statusNames[o.state]}${o.refunded ? (o.refunded === o.total ? " · Возврат" : " · Частичный возврат") : o.paid ? " · Оплачено" : ""}</span>`;
+function paymentLabel(o) {
+  if (o.refunded) return o.refunded === o.total ? "Возврат" : "Частичный возврат";
+  if (o.paid) return "Оплачено";
+  if (!o.hold) return "";
+  if (o.hold.returned) return "Учебный возврат";
+  if (!o.hold.settled) return "Учебный резерв";
+  return o.hold.captured ? "Учебный расчёт" : "Резерв снят";
+}
+function badge(o) {
+  const label = paymentLabel(o);
+  return `<span class="pill ${o.state}">${statusNames[o.state]}${label ? " · " + label : ""}</span>`;
+}
 const logo = `<a class="logo" href="/"><img alt="" width="46" height="46" src="/static/logo.svg"><b>Mango<span>Travel</span></b></a>`;
 const wrap = (html) => `<div class="wrap inner">${html}</div>`;
 const main = $("#main"),
@@ -86,7 +96,14 @@ function toast(text) {
   t.textContent = text;
   timer = setTimeout(() => (t.hidden = true), 3400);
 }
+async function clearTripCopy() {
+  await tripVault.sync(null, true).catch(() => {
+    alert("Для удаления локальной копии очистите данные сайта в браузере.");
+  });
+}
 async function api(url, payload, signal) {
+  // Logout is a local privacy action even if the server response is lost.
+  if (url === "logout") await clearTripCopy();
   const r = await fetch("/api/" + url, {
     signal,
     headers: {
@@ -101,6 +118,7 @@ async function api(url, payload, signal) {
       Error(v.detail || "Не получилось связаться с сервером."),
       { status: r.status },
     );
+  if (["auth", "mini"].includes(url)) await clearTripCopy();
   return v;
 }
 function modal(title, body, wide = false) {
@@ -693,11 +711,12 @@ function login(register = false, staff = false) {
 }
 function orderHTML(o) {
   return `<article class="box order"><div class="row"><b>${o.code}</b>${badge(o)}</div><h2>${esc(o.title)}</h2><p>${dateLabel(o.start, true)} · ${people(o.people)} · ${money(o.total)}</p>
- ${o.net !== o.total ? `<p><strong>С учётом корректировок · ${money(o.net)}</strong></p><p>Нужна сверка с менеджером. Корректировка документа не подтверждает возврат денег.</p>` : ""}
+ ${o.hold ? `<p>Учебный резерв · ${money(o.hold.reserved)}${o.hold.settled ? ` · списано ${money(o.hold.captured)} · освобождено ${money(o.hold.released)}` : ""}</p>` : ""}
+ ${o.net !== o.total ? `<p><strong>С учётом корректировок · ${money(o.net)}</strong></p>${o.hold ? "" : "<p>Нужна сверка с менеджером. Корректировка документа не подтверждает возврат денег.</p>"}` : ""}
  ${mangoCompare.policy(o)}${window.opsReminders(o)}${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
  <div class="buttons"><button class="soft" data-a="document" data-id="${o.code}">${ic("Printer", 16)} Маршрут и заявка</button>
  ${["new", "contact"].includes(o.state) ? `<button class="text" data-a="cancel" data-id="${o.code}">Отменить заявку</button>` : ""}
- ${data.payment && o.net === o.total && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
+ ${data.payment && !o.hold && o.net === o.total && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
 }
 async function account() {
   orders = await api("mine");
@@ -732,7 +751,9 @@ async function pay(code, redirect = true) {
     "orders/" + code + "/payment" + (redirect ? "" : "/check"),
     {},
   );
-  if (result.paid) {
+  if (result.status === "demo-hold") {
+    toast("Бронь использует учебный резерв. Откройте сервис поездки.");
+  } else if (result.paid) {
     toast(
       data.mango_demo ? "Демо-оплата подтверждена без списания" : "Оплачено",
     );

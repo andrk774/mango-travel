@@ -128,7 +128,7 @@ async function initMini() {
   app.ready();
   app.expand();
   await api("mini", { raw: app.initData });
-  location.replace("/catalog");
+  location.replace(params.get("section") === "service" ? "/account?section=service" : "/catalog");
 }
 function smarterMatch() {
   return async (v) => {

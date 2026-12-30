@@ -1,4 +1,4 @@
-const cache = "mt-static-1";
+const cache = "mt-static-3";
 self.addEventListener("install", (e) =>
   e.waitUntil(
     caches
@@ -7,6 +7,10 @@ self.addEventListener("install", (e) =>
         c.addAll([
           "/static/logo.svg",
           "/static/site.css",
+          "/static/hub.css",
+          "/static/offline.html",
+          "/static/offline.js",
+          "/static/trip-vault.js",
           "/static/fonts/cyrillic.woff2",
           "/static/fonts/latin.woff2",
         ]),
@@ -24,7 +28,8 @@ self.addEventListener("activate", (e) =>
             .filter((k) => k.startsWith("mt-static-") && k !== cache)
             .map((k) => caches.delete(k)),
         ),
-      ),
+      )
+      .then(() => self.clients.claim()),
   ),
 );
 self.addEventListener("fetch", (e) => {
@@ -34,12 +39,6 @@ self.addEventListener("fetch", (e) => {
     e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
   else if (e.request.mode === "navigate")
     e.respondWith(
-      fetch(e.request).catch(
-        () =>
-          new Response(
-            '<html lang="ru"><meta charset="utf-8"><h1>Mango Travel</h1><p>Для просмотра актуальных дат и заявок необходимо подключение к сети.</p><a href="/">Повторить</a></html>',
-            { headers: { "Content-Type": "text/html;charset=utf-8" } },
-          ),
-      ),
+      fetch(e.request).catch(() => caches.match("/static/offline.html")),
     );
 });

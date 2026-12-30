@@ -78,6 +78,71 @@
     };
   };
 
+  const hidden = (name, value) =>
+    `<input type="hidden" name="${name}" value="${esc(value)}">`;
+  const consent = (text) =>
+    `<label><input type="checkbox" name="approve" required> ${esc(text)}</label>`;
+
+  function reserveCard(o, staff, active) {
+    const held = o.hold;
+    if (!held && !o.can_reserve) return "";
+    let body = '<p class="hub-muted">Только учебная бронь. Деньги и внешние счета не затрагиваются.</p>';
+    if (held) {
+      body += `<p>Исходный резерв · <strong>${money(held.reserved)}</strong></p>`;
+      if (held.settled) {
+        body += `<p>Списано · ${money(held.captured)}<br>Освобождено · ${money(held.released)}</p>
+          <p class="hub-muted">Расчёт закрыт · ${when(held.settled)}</p>`;
+      } else {
+        body += `<p>К расчёту · ${money(o.net)}<br>Будет освобождено · ${money(held.reserved - o.net)}</p>`;
+        if (active && staff)
+          body += post("settle", hidden("amount", o.net) +
+            consent("Подтверждаю сумму. После расчёта корректировки закроются."), "Завершить учебный расчёт");
+        else body += "<p>Резерв ожидает расчёта сотрудником.</p>";
+      }
+    } else {
+      body += post("reserve", hidden("amount", o.net) +
+        consent("Выбираю учебный резерв вместо счёта. Переключиться на другой способ оплаты этой брони будет нельзя."),
+        "Зарезервировать " + money(o.net));
+    }
+    return card("Резерв и расчёт", body);
+  }
+
+  function offlineCard(o) {
+    const contact = o.meeting
+      ? "Контакт встречающего войдёт в копию."
+      : "Встречающий пока не назначен. Сохраните копию повторно после назначения.";
+    return card("Ваучер без сети", `
+      <p>${contact} Одна зашифрованная копия на этом устройстве. Новая заменяет предыдущую. Выход удаляет копию из приложения.</p>
+      <p class="hub-muted">Задайте отдельный пароль из 8–128 символов. Восстановить его нельзя.</p>
+      ${post("offline", control("Пароль от копии", "phrase", "password", 'minlength="8" maxlength="128" autocomplete="new-password"'), "Сохранить для поездки")}
+      <a class="text" href="/static/offline.html">Открыть документы без сети</a>`);
+  }
+
+  function pauseCard(p) {
+    const saved = p.saved;
+    const version = hidden("draft_version", p.draft_version);
+    let body = `<p>С ${dateLabel(p.departure, true)} до возвращения. Включение · ${dateLabel(p.resume, true)}.</p>
+      <p class="hub-muted">Сверьте цену и исключения у оператора. Вы подготовите текст для отправки самостоятельно. Договор не меняется.</p>`;
+    if (saved) {
+      body += `<p>${esc(saved.provider)} · ${money(saved.fee)} за весь срок<br>
+          С ${esc(saved.departure)} · включение ${esc(saved.resume)}<br>Исключения · ${esc(saved.exclusions)}</p>`;
+      if (p.review)
+        body += '<p role="alert">Расписание изменилось. Пересмотрите даты паузы. Предыдущая заявка не обновлялась.</p>';
+      else
+        body += `<label>Текст для оператора<textarea rows="5" readonly>Прошу приостановить домашний интернет у ${esc(saved.provider)} с ${esc(saved.departure)} и включить ${esc(saved.resume)}. Ожидаемая стоимость паузы за весь период — ${saved.fee} ₽. Исключения — ${esc(saved.exclusions)}. Прошу подтвердить условия и даты.</textarea></label>`;
+      body += post("pause/remove", version, "Удалить черновик");
+    }
+    if (p.possible)
+      body += `<details ${p.review ? "open" : ""}><summary>${saved ? "Пересмотреть заявку" : "Подготовить заявку"}</summary>
+        ${post("pause", version + hidden("revision", p.revision) + hidden("departure", p.departure) + hidden("resume", p.resume) +
+          control("Оператор", "provider", "text", `minlength="2" maxlength="80" value="${esc(saved?.provider)}"`) +
+          control("Цена паузы за весь срок, ₽", "fee", "number", `min="0" max="1000000" step="1" value="${esc(saved?.fee)}"`) +
+          control("Исключения или «нет»", "exclusions", "text", `minlength="2" maxlength="200" value="${esc(saved?.exclusions)}"`) +
+          consent("Проверил условия и даты. Сохранить черновик в кабинете."), "Сохранить заявку на паузу")}</details>`;
+    else body += "<p>Даты не подходят для оформления паузы.</p>";
+    return card("Домашний интернет на время поездки", body);
+  }
+
   function accounting(o, staff, active) {
     const split = o.allocation;
     let actions = "";
@@ -93,14 +158,14 @@
         !staff &&
         split.approved_personal &&
         !cancelled &&
-        !o.awaiting_payment
+        !o.awaiting_payment && !o.hold?.settled
       )
         actions += post("remove-upgrade", "", "Отменить улучшение номера");
     } else if (active && staff) {
       if (!o.documents.length && o.client_owned)
         actions += `<details><summary>Разделить расходы командировки</summary>
          ${post("allocation", control("Сумма компании, ₽", "company", "number", "min=1 step=1") + control("Улучшение номера за свой счёт, ₽", "upgrade", "number", "min=1 step=1"), "Зафиксировать доли")}</details>`;
-      if (!o.awaiting_payment)
+      if (!o.awaiting_payment && !o.hold?.settled)
         actions += `<details><summary>Частичная отмена услуги</summary>
           ${post("correction", control("Код отмены у поставщика", "event", "text", 'pattern="[A-Za-z0-9_\\-]{8,64}" placeholder="excursion-2026-01"') + control("Название услуги", "label", "text", "maxlength=100 minlength=2") + control("Стоимость отменённой услуги, ₽", "amount", "number", "min=1 step=1"), "Выпустить корректировку")}</details>`;
     }
@@ -276,17 +341,20 @@
       const version = ++revision;
       const v = await api("trip");
       if (version !== revision || !root.isConnected) return;
-      const o = v.orders.find((x) => x.code === selection) || v.orders[0];
+      const o = v.orders.find((x) => x.code === selection) ||
+        v.orders.find((x) => x.pause?.review) || v.orders[0];
       current = o?.code || "";
       const active = o?.state === "confirmed";
       root.innerHTML = `<div class="hub-line"><button type="button" class="soft" id="service-refresh">Обновить раздел</button>
          <p role="status">${esc(notice)}</p></div>
          ${
            o
-             ? `<p><label>Выберите поездку<select id="service-code">${v.orders.map((x) => opt(x.code, x.code + " · " + x.title + " · " + dateLabel(x.start, true))).join("")}</select></label></p>`
+             ? `<p><label>Выберите поездку<select id="service-code">${v.orders.map((x) => opt(x.code, x.code + " · " + x.title + " · " + dateLabel(x.start, true) + (x.pause?.review ? " · Проверить паузу" : ""))).join("")}</select></label></p>`
              : "<p>Документы и сопровождение появятся после подтверждения брони.</p>"
          }
-         <div class="hub-grid">${o ? accounting(o, staff, active) + flight(o, staff, active) + (active ? service(o, staff) : "") : ""}
+         <div class="hub-grid">${o ? accounting(o, staff, active) + reserveCard(o, staff, active) +
+           (o.pause ? pauseCard(o.pause) + offlineCard(o) : "") + flight(o, staff, active) +
+           (active ? service(o, staff) : "") : ""}
          ${tools(v, staff)}</div>`;
       const select = root.querySelector("#service-code");
       if (select) {
@@ -313,6 +381,21 @@
       const params = new FormData(form);
       let value = Object.fromEntries(params);
       try {
+        if (action === "offline") {
+          form.reset();
+          const checked = await tripVault.save(data.vault, current, value.phrase);
+          output.textContent = "Копия сохранена. Последняя сверка · " +
+            new Date(checked * 1000).toLocaleString("ru-RU");
+          return;
+        }
+        if (["reserve", "settle", "pause"].includes(action)) {
+          value.consent = params.has("approve");
+          delete value.approve;
+          if (action === "pause") {
+            value.fee = Number(value.fee);
+            value.revision = Number(value.revision);
+          }
+        }
         if (action === "handoff") return await submitHandoff(form);
         if (action.startsWith("group/")) {
           const list = await api("trip/" + action);
@@ -331,7 +414,7 @@
           value.expires = Math.floor(new Date(value.expires).getTime() / 1000);
         if (action === "batch")
           value = { tours: params.getAll("tours").map(Number) };
-        for (const k of ["amount", "company", "upgrade"])
+        for (const k of ["amount", "company", "upgrade", "draft_version"])
           if (k in value) value[k] = Number(value[k]);
         const base = /^(redeem|license|batch)(\/|$)/.test(action)
           ? "trip/"
