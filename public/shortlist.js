@@ -42,6 +42,8 @@ const shortlist = (function () {
     node.id = "bf-pin";
     node.className = "mt-planner";
     node.innerHTML = `<summary>Закрепить тур для сравнения</summary><label>Опорный тур<select>${list.map(({ t }) => `<option value="${t.id}">${esc(t.title)}</option>`).join("")}</select></label><div class="bf-scroll" tabindex="0" aria-label="Таблица туров, прокрутка по горизонтали"></div>`;
+    const scroller = node.querySelector(".bf-scroll");
+    let rendered;
     function draw() {
       const first = Number(node.querySelector("select").value);
       const order = list
@@ -61,7 +63,7 @@ const shortlist = (function () {
         ],
         ["Услуги", ({ t }) => t.includes],
       ];
-      node.querySelector(".bf-scroll").innerHTML =
+      const table =
         `<table aria-label="Сравнение на ${n} человек"><thead><tr>${order.map(({ t }, i) => `<th scope="col">${i ? "" : "Закреплён · "}${esc(t.title)}</th>`).join("")}</tr></thead><tbody>${lines
           .filter(
             ([, show]) =>
@@ -72,7 +74,12 @@ const shortlist = (function () {
               `<tr>${order.map((item) => `<td><small>${esc(title)}</small>${esc(show(item))}</td>`).join("")}</tr>`,
           )
           .join("")}</tbody></table>`;
-      node.querySelector(".bf-scroll").scrollLeft = 0;
+      // A queued toggle can run after a selection change. Keep the current
+      // DOM and horizontal position when the rendered comparison is identical.
+      if (table === rendered) return;
+      scroller.innerHTML = table;
+      scroller.scrollLeft = 0;
+      rendered = table;
     }
     node.querySelector("select").onchange = draw;
     node.ontoggle = () => {

@@ -89,18 +89,25 @@ def check(url, password, tmp):
         anchor = g.locator(".bf-scroll th").first
         expect(anchor).to_contain_text(t["title"])
         expect(anchor).to_be_visible()
-        # Both toggle and change redraw the table. Measure the same live
-        # header before and after scrolling, without a gap between RPCs.
-        left, diff, right = anchor.evaluate(
-            """th => {
-                const scroller = th.closest('.bf-scroll');
+        # Resolve the live nodes in one browser task. A delayed toggle for
+        # the same selection must preserve the header and the scroll position.
+        left, diff, right, stable = g.evaluate(
+            """() => {
+                const panel = document.querySelector('#bf-pin');
+                const scroller = panel.querySelector('.bf-scroll');
+                const th = scroller.querySelector('th');
                 const left = th.getBoundingClientRect().x;
                 scroller.scrollLeft = 240;
-                return [left, scroller.scrollLeft, th.getBoundingClientRect().x];
+                const offset = scroller.scrollLeft;
+                const right = th.getBoundingClientRect().x;
+                panel.dispatchEvent(new Event('toggle'));
+                return [left, offset, right,
+                        th === scroller.querySelector('th') && scroller.scrollLeft === offset];
             }"""
         )
         assert diff > 0
         assert abs(right - left) < 1
+        assert stable, "Duplicate toggle replaced the header or lost the scroll position"
         g.locator("#compareServices summary").click()
         g.locator("#diffOnly").check()
         expect(g.locator(".bf-scroll")).not_to_contain_text("Услуги")
