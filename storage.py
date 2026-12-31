@@ -69,6 +69,10 @@ def db(write=False):
 
 
 def setup():
+    from trip_chat import SCHEMA as CHAT_SCHEMA
+    from requotes import SCHEMA as PRICE_SCHEMA
+    from briefing import SCHEMA as BRIEF_SCHEMA
+    from journey_ops import SCHEMA as JOURNEY_SCHEMA
     from compare import SCHEMA as COMPARE_SCHEMA
     from supplier_safety import SCHEMA as SUPPLIER_SCHEMA
     from tour_ops_schema import SCHEMA as OPS_SCHEMA
@@ -84,6 +88,10 @@ def setup():
             + COMPARE_SCHEMA
             + OPS_SCHEMA
             + SUPPLIER_SCHEMA
+            + CHAT_SCHEMA
+            + PRICE_SCHEMA
+            + BRIEF_SCHEMA
+            + JOURNEY_SCHEMA
             + SERVICE_SCHEMA
             + OPTIONS_SCHEMA
         )

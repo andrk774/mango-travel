@@ -48,8 +48,8 @@ const mangoCompare = (() => {
       api("compare/events", rows.slice(i, i + 50)).catch(() => {});
     }
   }
-  // Only coarse bands leave the browser. Re-rendering and retrying are idempotent.
-  function emptySearch(f) {
+  // Exact dates and head counts require separate opt-in in the planner.
+  function emptySearch(f,details={}) {
     if (f.people < 2 || !navigator.onLine) return;
     const month = /^20[0-9]{2}-(0[1-9]|1[0-2])-/.test(f.date)
       ? f.date.slice(0, 7)
@@ -72,10 +72,11 @@ const mangoCompare = (() => {
           : f.people <= 8
             ? "5-8"
             : "9-12";
-    const key = [month, budget, party].join(":");
+    const extra=details.consent&&details.people>details.children&&month!=="any"?{...details,start:f.date}:{};
+    const key = [month, budget, party,JSON.stringify(extra)].join(":");
     if (events.has(key)) return;
     events.add(key);
-    api("compare/no-results", { journey, month, budget, party }).catch(() =>
+    api("compare/no-results", { journey, month, budget, party,...extra }).catch(() =>
       events.delete(key),
     );
   }
@@ -288,9 +289,18 @@ const mangoCompare = (() => {
       target.replaceChildren();
       button.disabled = !consent.checked;
     }
-    form.elements.ages?.addEventListener("input", reset);
+    form.elements.ages?.addEventListener("input", () => { if (!renewConsent()) reset(); });
+    form.addEventListener("mc-expired", () => renewConsent(true));
     consent.onchange = reset;
+    function renewConsent(force = false) {
+      if (!quote || (!force && quote.expires > tsNow())) return false;
+      consent.checked = false;
+      reset();
+      target.textContent = "Срок предложения истёк. Для повторного расчёта подтвердите согласие заново.";
+      return true;
+    }
     button.onclick = async () => {
+      if (renewConsent()) return;
       reset();
       if (!consent.checked) return;
       const current = cycle;
@@ -346,7 +356,7 @@ const mangoCompare = (() => {
         throw Error("Дождитесь расчёта страховки или снимите согласие.");
       const v = form.querySelector('input[name="mc-option"]:checked')?.value;
       if (!v) return null;
-      if (!quote || !consent.checked || quote.expires <= tsNow())
+      if (renewConsent() || !quote || !consent.checked)
         throw Error("Повторите расчёт страховки или выберите «Без страховки».");
       const o = quote.offers[+v];
       return {

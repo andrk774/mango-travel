@@ -8,7 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date
 from io import BytesIO
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from fastapi import Body, FastAPI, HTTPException, Request, Response
@@ -18,12 +18,17 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 import analytics_ops
+import groups as group_travel
 import assistant_checks
 import compare
 import documents
 import finance
 import integrations as ext
 import jobs
+import requotes
+import briefing
+import trip_chat
+import journey_ops
 import matching
 import mini
 import seo
@@ -90,6 +95,8 @@ async def guard(req: Request, next_call):
         max_bytes = (
             4194304
             if req.url.path == "/api/admin/photo"
+            or re.fullmatch(r"/api/journey/[^/]+/packet/\d+/(ticket|permit|insurance)", req.url.path)
+            or re.fullmatch(r"/api/journey/[^/]+/scan/\d+",req.url.path)
             or re.fullmatch(r"/api/orders/[^/]+/attachment", req.url.path)
             else (
                 4000000
@@ -203,6 +210,11 @@ def tours(c, all_rows=False):
     restricted = set() if all_rows else travel_service.restricted_photos(c)
     checked = supplier_safety.ready(c)
     promos = {} if all_rows else tour_ops.promotions(c)
+    cities = {}
+    for b in c.execute("SELECT tour_id,departure,payload FROM briefs WHERE departure>=?", (date.today().isoformat(),)):
+        stops = {s["day"]-1:s["city"] for s in json.loads(b["payload"]).get("days", []) if s.get("city")}
+        if stops:
+            cities.setdefault(b["tour_id"], {})[b["departure"]] = stops
     rows = []
     for row in c.execute(
         "SELECT * FROM tours "
@@ -210,9 +222,11 @@ def tours(c, all_rows=False):
         + "ORDER BY featured DESC,id"
     ):
         t = dict(row)
+        if not all_rows:
+            t["cityDays"] = cities.get(t["id"], {})
         if t["image"] in restricted:
             t["image"] = travel_service.PLACEHOLDER
-        for field in ("dates", "rates", "points"):
+        for field in ("dates", "rates", "points", "family", "access_route"):
             t[field] = json.loads(t[field])
         expired = supply.stale(t, now())
         t["slots"] = {
@@ -223,7 +237,7 @@ def tours(c, all_rows=False):
         if all_rows:
             t["expired"] = expired
         else:
-            for k in ("feed_key", "synced_at", "cancel_rule"):
+            for k in ("feed_key", "synced_at", "cancel_rule", "quota_pool"):
                 t.pop(k)
         if not all_rows and t["supplier"] and supplier_safety.key(t["supplier"]) not in checked:
             t["search_only"] = True
@@ -244,8 +258,10 @@ def home(request: Request):
                 "SELECT tour_id FROM favorites WHERE user_id=?", (s["user_id"],)
             )
         ]
+        catalog=tours(c)
         return dict(
-            tours=tours(c),
+            cityDays={t["id"]:t.pop("cityDays") for t in catalog if "cityDays" in t},
+            tours=catalog,
             categories=CATEGORIES,
             role=s["role"],
             vault=travel_service.vault_id(s),
@@ -253,8 +269,10 @@ def home(request: Request):
             telegram=bool(s.get("telegram_id")),
             tiles=map_tiles(),
             hold_minutes=supply.HOLD_MIN,
+            trip_chat=bool(trip_chat.key()),
             mini=mini.enabled(),
             favorites=saved,
+            saved_programs=briefing.saved_updates(c,s["user_id"]),
             demo=DEMO,
             today=date.today(),
             ai=ext.ai_ready(),
@@ -359,7 +377,62 @@ def save(d: Saved, request: Request):
                 "INSERT INTO favorites SELECT ?,id FROM tours WHERE id=? AND active=1",
                 (uid, i),
             )
+        briefing.sync_saved(c,uid)
     return dict(ok=True)
+
+
+class AccessSegment(supply.Exact):
+    status: Literal["unknown", "level", "steps", "ramp", "lift", "barrier", "available"] = "unknown"
+    width: int | None = Field(default=None, ge=15, le=1000, strict=True)
+    source: str = Field(default="", max_length=90)
+    checked: date | None = None
+    slope: int | None = Field(default=None, ge=1, le=100, strict=True)
+    detourSlope: int | None = Field(default=None, ge=0, le=100, strict=True)
+    detour: str = Field(default="", max_length=160)
+    minutes: int | None = Field(default=None, ge=1, le=720, strict=True)
+
+
+def validate_family(fields, nights):
+    if not fields:
+        return
+    numbers = {"roomMax","roomKids","beds","sofas","extra","petKg","petCount","tripDay","age","height"}
+    dates = {"poolFrom","poolTo","clubFrom","clubTo","checked"}
+    times = {"arrival","checkin","breakfast","earlyAt","from","to"}
+    text = set("desk sockets internet mealPlan meals early pets move storage walks sign sessions sounds flashes tracks narrow parking seats warming kitchen tripName exit challenge source".split())
+    if fields.keys() - (numbers | dates | times | text) or not {"source","checked"} <= fields.keys():
+        fail("Укажите источник и дату подтверждения условий отеля.")
+    for key, val in fields.items():
+        if key in numbers:
+            if type(val) is not int or not 0 <= val <= 1000:
+                fail("Проверьте числовые условия отеля.")
+            continue
+        if not isinstance(val,str) or not val.strip() or len(val)>300:
+            fail("Проверьте описание условий отеля.")
+        if key in times and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",val):
+            fail("Проверьте время в программе.")
+        if key in dates or key=="sessions":
+            try:
+                for token in (val.split(",") if key=="sessions" else [val]):
+                    day = date.fromisoformat(token.strip())
+                    if day.isoformat()!=token.strip() or (key=="checked" and day>date.today()):
+                        raise ValueError()
+            except ValueError:
+                fail("Проверьте даты условий отеля.")
+        if key in {"walks","move"}:
+            top = 1440 if key=="walks" else nights+1
+            if not all(re.fullmatch("[0-9]{1,4}",n.strip()) and 1<=int(n)<=top for n in val.split(",")):
+                fail("Проверьте длительность пеших участков и дни смены отеля.")
+    if {"roomKids","roomMax"}&fields.keys() and not 0<=fields.get("roomKids",-1)<fields.get("roomMax",0)<=12:
+        fail("Для семейного номера укажите общий предел до 12 мест и допустимое число детей.")
+    for keys in ({"pets","petKg","petCount"},{"poolFrom","poolTo"},{"clubFrom","clubTo"},
+                 {"sign","sessions"},{"tripName","tripDay"},{"from","to"}):
+        if keys.intersection(fields) and not keys.issubset(fields):
+            fail("Заполните связанные поля вместе · "+", ".join(sorted(keys-fields.keys())))
+    for a,b in (("poolFrom","poolTo"),("clubFrom","clubTo"),("from","to")):
+        if a in fields and (fields[a]>fields[b] or (a=="from" and fields[a]==fields[b])):
+            fail("Проверьте начало и конец периода.")
+    if ({"age","height","from"} & fields.keys() and not fields.get("tripName")) or not 1<=fields.get("tripDay",1)<=nights+1:
+        fail("Укажите экскурсию и её день в пределах поездки.")
 
 
 class Tour(Payload):
@@ -372,6 +445,9 @@ class Tour(Payload):
     nights: int = Field(ge=1, le=90)
     price: int = Field(ge=1, le=10000000)
     capacity: int = Field(ge=1, le=1000)
+    quota_pool: str = Field(default="",pattern=r"^[a-zA-Z0-9_-]{0,48}$")
+    family: dict[str, str | StrictInt] = Field(default_factory=dict, max_length=48)
+    access_route: dict[Literal["arrival","entrance","lift","corridor","room","deck","water","chair"],AccessSegment] = Field(default_factory=dict)
     dates: list[date] = Field(max_length=150)
     rates: dict[str, supply.Rate] = Field(default_factory=dict, max_length=150)
     points: list[supply.Point] = Field(default_factory=list, max_length=60)
@@ -411,6 +487,44 @@ def edit(tour_id: int, d: Tour, request: Request):
         if d.active and not d.feed_key and dates[-1] < date.today().isoformat():
             fail("Добавьте будущую дату для публикации.")
         data = d.model_dump(exclude={"version"})
+        validate_family(d.family, d.nights)
+        data["family"] = json.dumps(d.family, ensure_ascii=False)
+        for segment, item in d.access_route.items():
+            if ((segment == "chair" and item.status not in {"unknown","available","barrier"})
+                    or (item.status == "available" and segment != "chair")):
+                fail("Проверьте характеристики участка.")
+            if bool(item.source) != bool(item.checked):
+                fail("Укажите и источник, и дату проверки.")
+            if (item.status != "unknown" or item.width or item.detour) and not (item.source and item.checked):
+                fail("Укажите источник и дату проверки участка.")
+            if item.checked and item.checked > date.today():
+                fail("Дата проверки ещё не наступила.")
+            if (item.slope is not None or item.detourSlope is not None) and not (
+                    item.detour and item.slope is not None and item.detourSlope is not None and item.slope > item.detourSlope):
+                fail("Для более пологого обхода укажите оба уклона в процентах.")
+            if bool(item.detour) != bool(item.minutes):
+                fail("Для обхода укажите маршрут и дополнительное время.")
+        data["access_route"] = json.dumps(d.model_dump(mode="json")["access_route"], ensure_ascii=False)
+        if tour_id:
+            current = get(c,"SELECT * FROM tours WHERE id=?",tour_id)
+            for key in ("family","access_route","quota_pool"):
+                if key not in d.model_fields_set:
+                    data[key] = current[key]
+        if tour_id and "family" not in d.model_fields_set:
+            validate_family(json.loads(data["family"]), d.nights)
+        pool = data["quota_pool"].lower()
+        data["quota_pool"] = pool
+        if pool:
+            if d.feed_key or d.supplier or any(r.capacity != d.capacity for r in d.rates.values()):
+                fail("Общая квота доступна для собственных мест с одинаковой вместимостью по датам.")
+            if c.execute("SELECT 1 FROM tours WHERE quota_pool=? AND id<>? AND capacity<>?",
+                         (pool,tour_id,d.capacity)).fetchone():
+                fail("Укажите вместимость, совпадающую с остальными турами общей квоты.",409)
+        if tour_id and current["quota_pool"] != pool:
+            if c.execute("""SELECT 1 FROM orders WHERE tour_id=? AND start>=?
+                    AND (state IN ('confirmed','completed') OR (state IN ('new','contact') AND hold_until>?))""",
+                    (tour_id,date.today().isoformat(),now())).fetchone():
+                fail("Пока есть брони или резервы, менять общую квоту нельзя.",409)
         data["dates"] = json.dumps(dates)
         for k in ["rates", "points"]:
             data[k] = json.dumps(data[k], ensure_ascii=False)
@@ -449,6 +563,7 @@ def edit(tour_id: int, d: Tour, request: Request):
             if (
                 tour_id == i
                 and day >= date.today().isoformat()
+                and (not pool or day in json.loads(old["dates"]))
                 and not d.feed_key
                 and (day not in dates or n > supply.rate(data, day)["capacity"])
             ):
@@ -684,7 +799,7 @@ def create(d: Booking, request: Request, response: Response):
     return dict(code=code, hold_until=until)
 
 
-VIEW = "code,created,updated,tour_id,title,route,program,includes,nights,start,people,total,state,paid,version,hold_until,supplier,refunded,fiscal,ages"
+VIEW = "code,created,updated,tour_id,title,route,program,includes,nights,start,people,total,state,paid,version,hold_until,supplier,refunded,fiscal,ages,EXISTS(SELECT 1 FROM metadata m WHERE m.key='requote:'||orders.code) AS requote"
 
 
 @app.get("/api/mine")
@@ -698,6 +813,7 @@ def mine(request: Request):
         return [
             dict(
                 o,
+                price_offer=requotes.latest(c,o["code"]),
                 net=travel_service.net(c, o),
                 hold=trip_options.hold(c, o["code"]),
                 ops=tour_ops.reminders(c, dict(o)),
@@ -712,15 +828,16 @@ def admin(request: Request):
     with db(True) as c:
         employee = staff_only(request, c)
         orders = [
-            dict(o, hold=trip_options.hold(c, o["code"]))
+            dict(o, hold=trip_options.hold(c, o["code"]),price_offer=requotes.latest(c,o["code"]))
             for o in c.execute(
-                f"SELECT {VIEW},name,phone,email,message,memo,manager,follow_up,cost,expense,reference,consent_version,pay_key IS NOT NULL AS paying FROM orders ORDER BY id DESC"
+                f"SELECT {VIEW},name,phone,email,message,memo,manager,follow_up,cost,expense,reference,consent_version,user_id IS NOT NULL AS has_account,pay_key IS NOT NULL AS paying,payment IS NOT NULL AS issued FROM orders ORDER BY id DESC"
             )
         ]
         tour_ops.office_status(c, employee, orders)
         return dict(
             orders=orders,
             workers=jobs.report(c),
+            returning=briefing.due_rooms(c,now()),
             samo=supply.samo_enabled(),
             feed=bool(not DEMO and os.getenv("TRAVEL_FEED_URL")),
             refunds=[
@@ -748,6 +865,7 @@ def admin(request: Request):
 
 
 class Change(Payload):
+    cancellation: journey_ops.Consent | None = None
     version: int
     state: str
     memo: str = Field(default="", max_length=3000)
@@ -769,6 +887,8 @@ def change(code: str, d: Change, request: Request):
             owner(s, o) and d.state == "cancelled" and o["state"] in ("new", "contact")
         ):
             fail("Недостаточно прав.", 403)
+        if not employee and d.state == "cancelled":
+            journey_ops.check_quote(c, o, d.cancellation)
         if d.version != o["version"]:
             fail("Заявка уже изменена. Обновите список.", 409)
         fields = (
@@ -814,6 +934,8 @@ def change(code: str, d: Change, request: Request):
                 fail("Требуется номер брони от поставщика.", 409)
             if d.state == "completed" and o["refunded"] == o["total"]:
                 fail("Сумма возвращена. Отмените бронь.", 409)
+        if o["state"] in ("new", "contact") and o["paid"] and (d.reserve or d.state == "confirmed"):
+            fail("Поздняя оплата требует сверки и возврата. Оформите новую заявку.",409)
         if d.reserve and (
             not employee or d.state not in ("new", "contact") or o["supplier"]
         ):
@@ -886,6 +1008,44 @@ def history(code: str, request: Request):
         ]
 
 
+class Requote(Payload):
+    version: StrictInt
+
+
+@app.post("/api/admin/orders/{code}/requote")
+def withdraw_for_requote(code: str, d: Requote, request: Request):
+    # Persist the fence before contacting Bank. On timeout keep both the
+    # original reference and the fence until a verified response arrives.
+    with db(True) as c:
+        uid = staff_only(request, c)
+        order = dict(get(c, "SELECT * FROM orders WHERE code=?", code))
+        if not (DEMO and ext.backend() == "mango-demo" and ext.pay_ready()):
+            fail("Можно отзывать только учебные счета Mango Bank.", 409)
+        if (order["version"] != d.version or order["paid"] or not order["payment"]
+                or order["state"] != "confirmed" or not (order["pay_key"] or "").startswith("travel-")):
+            fail("Обновите заявку и проверьте статус счёта.", 409)
+        if c.execute("INSERT OR IGNORE INTO metadata VALUES(?,?)",
+                     ("requote:" + code, order["payment"])).rowcount:
+            finance.audit(c, code, "Запрошен отзыв счёта перед заменой тура", uid)
+    try:
+        ext.mango_payment(order, withdraw=True)
+    except Exception:
+        fail("Отзыв не подтверждён. Проверьте платёж и обновите заявку.", 409)
+    with db(True) as c:
+        cur = get(c, "SELECT * FROM orders WHERE code=?", code)
+        if cur["paid"] or cur["state"] != "confirmed" or cur["total"] != order["total"]:
+            fail("Заявка изменилась. Проверьте платёж.", 409)
+        if cur["pay_key"] or cur["payment"]:
+            if cur["pay_key"] != order["pay_key"] or cur["payment"] != order["payment"]:
+                fail("Изменился счёт. Требуется сверка.", 409)
+            c.execute("""UPDATE orders SET pay_key=NULL,payment=NULL,pay_url=NULL,payment_started=NULL,
+                         receipt_data=NULL,fiscal='',version=version+1,updated=? WHERE code=?""",
+                      (now(), code))
+            c.execute("INSERT OR REPLACE INTO metadata VALUES(?,?)",("withdrawn:"+code,order["payment"]))
+            finance.audit(c, code, "Счёт отозван. До согласования другой цены оплата закрыта", uid)
+    return {"withdrawn": True}
+
+
 @app.post("/api/orders/{code}/payment")
 def payment(code: str, request: Request):
     return process_payment(code, request, check_only=False)
@@ -911,6 +1071,10 @@ def process_payment(code, request, *, check_only):
             fail("Бронь использует учебный резерв. Откройте сервис поездки.", 409)
         if order["paid"]:
             return {"paid": True}
+        if not check_only and c.execute(
+            "SELECT 1 FROM metadata WHERE key=?", ("requote:" + code,)
+        ).fetchone():
+            fail("Цена на согласовании. Дождитесь предложения от сотрудника.", 409)
         # Returning from checkout (even via a stale URL) must never initiate a charge.
         if check_only and not order["payment"]:
             return {
@@ -1252,11 +1416,11 @@ def search_partner(request: Request, d: supply.SamoQuery):
 
 
 @app.post("/api/admin/feed")
-def import_offers(request: Request, d: supply.Feed, revision: str | None = None):
+def import_offers(request: Request, d: supply.Feed, revision: str | None = None, approve: bool = False):
     with db() as c:
         staff_only(request, c)
     try:
-        return supply.apply_feed(d, revision)
+        return supply.apply_feed(d, revision, approve=approve)
     except ValueError as err:
         fail(str(err), 409)
 
@@ -1347,3 +1511,8 @@ tour_ops.register(app, staff_only, session, owner)
 analytics_ops.register(app, staff_only)
 supplier_safety.register(app, staff_only, session, owner)
 travel_service.register(app, staff_only, session, owner)
+journey_ops.register(app, staff_only, session, owner, limit)
+trip_chat.register(app, session, staff_only)
+requotes.register(app,staff_only,session,owner,get,now)
+briefing.register(app, staff_only, session, owner, limit)
+group_travel.register(app, db, session, limit)

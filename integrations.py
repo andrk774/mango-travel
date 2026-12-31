@@ -118,7 +118,7 @@ def generate(instruction, data):
     return msg[:2800]
 
 
-def mango_payment(order):
+def mango_payment(order, *, withdraw=False):
     amount = order["total"] * 100
     external = order["pay_key"]
     if amount > 100000000 or not re.fullmatch("travel-[0-9a-f]{32}", external):
@@ -126,13 +126,20 @@ def mango_payment(order):
     url = env("MANGO_BANK_URL") + "/api/partner/orders"
     headers = {"X-Mango": "1", "Authorization": "Bearer " + env("MANGO_TRAVEL_TOKEN")}
     with httpx.Client(timeout=10, follow_redirects=False, headers=headers) as client:
-        if order["payment"]:
+        if withdraw:
+            if not DEMO or backend() != "mango-demo" or not pay_ready() or not order["payment"]:
+                raise ValueError()
+            response = client.post(
+                url + "/" + external + "/withdraw",
+                json=dict(bill=order["payment"], amount=amount),
+            )
+        elif order["payment"]:
             response = client.get(url + "/" + external)
         else:
             response = client.post(
                 url,
                 json=dict(
-                    title="Mango Travel · учебный заказ",
+                    title="Mango Travel · учебный трансфер" if order.get("transfer") else "Mango Travel · учебный заказ",
                     amount=amount,
                     external=external,
                 ),
@@ -151,6 +158,8 @@ def mango_payment(order):
     status = {"paid": "succeeded", "pending": "pending", "cancelled": "canceled"}[
         bill["status"]
     ]
+    if withdraw and status != "canceled":
+        raise ValueError()
     return bill["id"], None, status, status == "succeeded"
 
 

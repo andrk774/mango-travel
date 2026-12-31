@@ -46,6 +46,7 @@ class Offer(Exact):
 
 
 class Feed(Exact):
+    partial: bool = Field(default=False, strict=True)
     generated_at: int = Field(gt=0, strict=True)
     offers: list[Offer] = Field(min_length=1, max_length=500)
     currency: str = Field(pattern="^RUB$")
@@ -63,7 +64,7 @@ def stale(t, now):
 
 
 def inventory(c, exclude=0):
-    return {
+    booked = {
         (r[0], r[1]): r[2]
         for r in c.execute(
             """SELECT tour_id,start,sum(people) FROM orders WHERE id<>? AND
@@ -72,6 +73,22 @@ def inventory(c, exclude=0):
             (exclude, int(time.time())),
         )
     }
+
+    # The transaction covers this read and the caller's write. A hold uses
+    # one shared allotment only on the exact date it was requested for.
+    groups = list(c.execute("SELECT id,quota_pool,dates FROM tours WHERE quota_pool<>''"))
+    if groups:
+        group_by_id = {tid: key for tid,key,_ in groups}
+        totals = {}
+        for (tid, day), count in booked.items():
+            if tid in group_by_id:
+                k = (group_by_id[tid],day)
+                totals[k] = totals.get(k,0) + count
+        for tid, key, dates in groups:
+            for day in json.loads(dates):
+                if (key, day) in totals:
+                    booked[tid,day] = totals[key,day]
+    return booked
 
 
 def feed_catalog(c):
@@ -96,7 +113,16 @@ def conflicting_rate(t, stamp, offer):
     )
 
 
-def apply_feed(feed, revision=None):
+def suspicious(t, stamp, offer):
+    """Compare only two actual supplier snapshots with a matching date."""
+    if not t["synced_at"] or not 0 < stamp - t["synced_at"] <= 3600:
+        return []
+    previous = json.loads(t["rates"])
+    return [day for day, rate in offer.rates.items() if day in previous
+            and rate.price * 10 <= previous[day]["price"]]
+
+
+def apply_feed(feed, revision=None, *, approve=False):
     now = int(time.time())
     if not now - TTL < feed.generated_at <= now + 60:
         raise ValueError("Проверьте время формирования прайса.")
@@ -119,6 +145,8 @@ def apply_feed(feed, revision=None):
                 raise ValueError(
                     "Уже получен более свежий или другой прайс за это время."
                 )
+            if suspicious(t,feed.generated_at,e) and not (revision and approve):
+                raise ValueError("Падение цены в 10 раз за час. Прайс остановлен до проверки сотрудником.")
             # A complete snapshot per product. A missing date closes new sales, existing orders stay intact.
             dirty = json.loads(t["rates"]) != rates or json.loads(t["dates"]) != sorted(
                 rates
@@ -137,7 +165,7 @@ def apply_feed(feed, revision=None):
             c.execute("DELETE FROM price_observations WHERE tour_id=?", (t["id"],))
         # Omission is not the same as an explicitly empty allotment.
         # A partial file must not overwrite another product's last accepted prices.
-        for key in bound.keys() - mapping.keys():
+        for key in (() if feed.partial else bound.keys() - mapping.keys()):
             t = bound[key]
             if t["synced_at"] and t["synced_at"] <= feed.generated_at:
                 c.execute(
@@ -177,6 +205,7 @@ def sync():
 
 
 class SamoQuery(Exact):
+    page: int = Field(default=1, ge=1, le=100, strict=True)
     country: int = Field(gt=0)
     origin: int = Field(gt=0)
     start: date
@@ -230,8 +259,8 @@ def _samo_prices(q):
         NIGHTS_TILL=q.nights,
         ADULT=q.adults,
         CHILD=len(q.ages),
-        CURRENCYINC=os.getenv("SAMO_CURRENCY_ID", "1"),
-        PAGE=1,
+        CURRENCY=os.getenv("SAMO_CURRENCY_ID", "1"),
+        PRICEPAGE=q.page,
     )
     if q.ages:
         args["AGES"] = ",".join(map(str, q.ages))

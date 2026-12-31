@@ -5,6 +5,8 @@ WORKDIR /app
 RUN --mount=type=bind,target=/src --mount=type=secret,id=build_ca \
     set -eu; \
     if [ -f /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    apt-get update; apt-get install -y --no-install-recommends espeak-ng; \
+    rm -rf /var/lib/apt/lists/*; \
     pip install --disable-pip-version-check --no-cache-dir -r /src/requirements.txt; \
     useradd --uid 11021 --create-home travel; \
     cp -R /src/*.py /src/index.html /src/public /src/licenses /src/requirements.txt /app/; \

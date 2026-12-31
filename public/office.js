@@ -50,6 +50,7 @@ async function office() {
   if (await tripSection("/admin")) return;
   main.innerHTML =
     wrap(`<div class="row title"><h1>Управление турами</h1><button class="soft" data-a="logout">${ic("LogOut", 17)} Выйти</button></div>
+ ${desk.returning?.length?`<section class="mt-note"><h2>Возврат номеров в ближайшие сутки</h2>${desk.returning.map(v=>`<p><a href="/admin?section=brief&trip=${v.id}-${v.day}">${esc(v.title)} · ${v.day}</a> · договор ${esc(v.contract)} · ${v.rooms} номеров по данным от ${esc(v.checked)} · возврат ${esc(new Date(v.release).toLocaleString("ru-RU"))}</p>`).join("")}</section>`:""}
  ${tripNavigation("/admin")}
  <div class="filters admin-tabs">${Object.entries(adminTabs)
    .map(
@@ -203,12 +204,52 @@ async function openOrder(o) {
  <form id="process">${field("Статус", '<select name="state">' + [o.state, ...stages[o.state]].map((s) => option(s, statusNames[s], o.state)).join("") + "</select>")}
  ${extraCRM(o)}${field("Заметка для сотрудников", `<textarea name="memo" maxlength="3000">${esc(o.memo)}</textarea>`)}
  ${errorBlock}<button class="primary full" type="submit">Сохранить</button></form>
- <div class="buttons space"><button class="text" data-a="document" data-id="${o.code}">Заявка и маршрут</button>
+ <div class="buttons space">${chatEntry(o,true)}<button class="text" data-a="document" data-id="${o.code}">Заявка и маршрут</button>
  ${o.paying && !o.paid ? `<button class="soft" data-a="checkPay" data-id="${o.code}">Проверить платёж</button>` : ""}</div>
+ <details id="dialog-todo"><summary>Обещание в ответ на заявку</summary><form id="dialog-promise">
+ ${input("Что обещали туристу","task","","required maxlength=100")}${input("Ответить до, по часам устройства","due","","required type=datetime-local")}${input("Служебный контакт","contact","","required maxlength=100")}
+ ${errorBlock}<button class="soft" type=submit>Добавить к задачам смены</button><output role=status></output></form>
+ <a href="/admin?section=journey&trip=${encodeURIComponent(o.code)}">Просроченные ответы и задачи заказа</a></details>
  ${balance(o)}${opsRequest(o)}<h3>История статусов</h3>${history.map((h) => `<p>${stamp(h.stamp)} · ${statusNames[h.state]} · ${esc(h.email || "Клиент")}</p>`).join("")}`,
     true,
   );
+  submit("#dialog-promise",async v=>{
+    const path="journey/"+encodeURIComponent(o.code),current=await api(path);
+    await api(path,{rev:current.rev,data:{kind:"promise",task:v.task,due:Date.parse(v.due)/1000,contact:v.contact}});
+    const form=$("#dialog-promise");
+    if(form){form.reset();form.querySelector("output").textContent="Обещание записано.";}
+  });
   if(!data.mango_demo) refundForm(o);
+  if (data.mango_demo && o.issued && o.paying && !o.paid && o.state === "confirmed") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "soft";
+    button.textContent = "Отозвать счёт перед заменой тура";
+    $("#process").after(button);
+    button.onclick = async () => {
+      if (!confirm("Остановить оплату этой заявки? Другой маршрут требует новой заявки. Изменение цены нужно согласовать с туристом. Бронь останется до отдельной отмены.")) return;
+      button.disabled = true;
+      try {
+        await api("admin/orders/" + o.code + "/requote", {version:o.version});
+        dlg.close();
+        await office();
+        toast("Счёт отозван. Отмените старую бронь после согласования замены.");
+      } catch (e) {
+        button.disabled = false;
+        toast(e.message);
+      }
+    };
+  }
+  if(data.mango_demo&&o.requote&&!o.paying&&!o.paid&&!o.supplier&&o.state==="confirmed"){
+    const f=document.createElement("form");f.id="new-price";
+    f.innerHTML=`<h3>Пересмотр учебной цены</h3>${o.price_offer?"<p>"+money(o.price_offer.after)+" · "+esc(o.price_offer.state)+"</p>":""}
+    ${input("Новый итог, ₽","amount","","type=number required min=1 max=1000000")}
+    <label>Причина<select name="reason"><option>тариф</option><option>дата</option><option>скидка</option><option>другое</option></select></label>
+    ${input("Пояснение для туриста","comment","","maxlength=240")}
+    ${errorBlock}<button class="soft" type="submit">Предложить цену без списания</button>`;
+    $("#process").after(f);
+    submit("#new-price",async v=>{await api("admin/orders/"+o.code+"/price",{version:o.version,reason:v.reason,amount:+v.amount,comment:v.comment});dlg.close();await office()})
+  }
   const form = $("#process");
   if (form.elements.reserve)
     form.elements.state.onchange = () => {
@@ -323,6 +364,7 @@ function editTour(t = {}) {
     }
   };
   submit("#tourForm", async (v) => {
+    const access_route = readAccess(v), family = Family.read(v);
     const dates = v.dates
       .split(",")
       .map((s) => s.trim())
@@ -333,6 +375,7 @@ function editTour(t = {}) {
       ...v,
       dates,
       ...parseTrip(v),
+      access_route, family,
       active: !!v.active,
       featured: !!v.featured,
       version: t.version || 0,

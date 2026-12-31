@@ -134,6 +134,7 @@ Object.assign(actions, {
     catalog();
   },
   reset: () => {
+    tripPlanner.reset();
     filters = initial();
     catalog();
   },
@@ -165,9 +166,12 @@ Object.assign(actions, {
   },
   cancel: async (b) => {
     const o = orders.find((o) => o.code === b.dataset.id);
-    if (confirm("Отменить заявку " + o.code + "?")) {
+    const {estimate}=await api("journey/"+encodeURIComponent(o.code)+"/cancellation");
+    const terms=estimate?"\nРасчётное удержание "+money(estimate.fee)+". После корректировок "+money(estimate.net)+". Расчёт до "+stamp(estimate.expires)+". Списаний и автоматических возвратов нет.":"";
+    if (confirm("Отменить заявку " + o.code + "?"+terms)) {
       await api("orders/" + o.code + "/change", {
         state: "cancelled",
+        cancellation: estimate,
         version: o.version,
       });
       await account();

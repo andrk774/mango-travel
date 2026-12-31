@@ -143,6 +143,11 @@ class MetricsTests(unittest.TestCase):
         }
         for _ in range(3):
             self.guest.post(path, json=item).raise_for_status()
+        detail=dict(start="2027-03-20",people=4,children=2,rooms=True)
+        self.assertEqual(self.guest.post(path,json=item|detail).status_code,422)
+        for _ in range(2):
+            self.guest.post(path,json=item|detail|{"consent":True}).raise_for_status()
+        self.assertEqual(self.metrics()["dates"],[dict(departure="2027-03-20",people=4,children=2,n=1,shortage=1)])
         for invalid in [
             {"q": "Не хранить"},
             {"month": "2027-21"},

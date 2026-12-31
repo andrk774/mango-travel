@@ -169,11 +169,16 @@
         actions += `<details><summary>Частичная отмена услуги</summary>
           ${post("correction", control("Код отмены у поставщика", "event", "text", 'pattern="[A-Za-z0-9_\\-]{8,64}" placeholder="excursion-2026-01"') + control("Название услуги", "label", "text", "maxlength=100 minlength=2") + control("Стоимость отменённой услуги, ₽", "amount", "number", "min=1 step=1"), "Выпустить корректировку")}</details>`;
     }
+    if(staff&&active) for(const d of o.documents.filter(x=>Array.isArray(x.parts))){
+      const left=-d.amount-d.parts.reduce((n,p)=>n+p.amount,0);
+      actions+=`<details><summary>Учебный возврат № ${d.id} · остаток ${money(left)}</summary><p>Только учебный реестр. Денежного перевода нет.</p>${left&&d.parts.length<12?post("reimburse/"+d.id,control("Номер учебной операции", "event", "text",'pattern="[A-Za-z0-9_-]{8,64}"')+control("Часть возврата, ₽","amount","number","step=1 min=1 max="+left),"Добавить часть"):""}</details>`
+    }
     return card(
       "Документы поездки",
       `
       <p>По договору · ${money(o.total)}<br>По учётным документам · <strong>${money(o.net)}</strong></p>
       <p class="hub-muted">Подтверждения и корректировки фиксируют расходы. Денежные расчёты проводятся отдельно.</p>
+      ${staff ? "" : travelBudget.documents(o)}
       ${o.documents.map((d) => `<p><a class="text" download href="/api/trip/${encodeURIComponent(o.code)}/documents/${d.id}">${esc(d.label)} · ${money(d.amount)} ↓</a></p>`).join("")}
       ${o.awaiting_payment ? "<p>Дождитесь сверки начатой оплаты перед изменением суммы.</p>" : ""}
       ${actions}`,
@@ -186,6 +191,7 @@
     return `<article><h3>Рейс ${esc(f.flight)} · ${paths[f.status]}</h3>
       <p aria-label="Изменение времени вылета"><strong>Было</strong> ${clock(f.previous)}<br>
       <strong>${ic("ArrowRight", 16)} Новое время</strong> ${clock(f.proposed)}</p>
+      ${staff ? "" : travelBudget.coverage(f)}
       ${
         staff
           ? `<p><a href="#trip-source-${f.id}">Фрагмент письма</a></p>

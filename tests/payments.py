@@ -97,6 +97,55 @@ class Money(unittest.TestCase):
             )
             self.assertEqual(self.http.post.call_count, 2)
 
+    def test_withdraw_requote(self):
+        with (
+            patch.dict(os.environ, TRAVEL_PAYMENT_BACKEND="mango-demo", YOO_SHOP_ID="",
+                       YOO_SECRET="", MANGO_TRAVEL_TOKEN="A" * 40,
+                       MANGO_BANK_URL="https://bank.example.org"),
+            patch.object(integrations, "DEMO", True), patch.object(api.server, "DEMO", True),
+        ):
+            def create(*args, json, **kwargs):
+                self.bill = dict(**json, id="a" * 32, mode="demo", status="pending")
+                return MagicMock(**{"json.return_value": self.bill})
+            self.http.post.side_effect = create
+            self.guest.post(self.url, json={}).raise_for_status()
+            path = f"/api/admin/orders/{self.code}/requote"
+            state = lambda: self.guest.get("/api/mine").json()[0]
+            version = state()["version"]
+            action = lambda: self.manager.post(path, json={"version": version})
+            self.assertEqual(self.guest.post(path, json={"version":version}).status_code, 403)
+            self.assertEqual(self.manager.post(path, json={"version":1}).status_code, 409)
+            self.assertEqual(self.http.post.call_count, 1)
+            self.http.post.side_effect = TimeoutError()
+            self.assertEqual(action().status_code, 409)
+            self.assertEqual(self.guest.post(self.url, json={}).status_code, 409)
+            self.http.post.side_effect = None
+            for result in [dict(status="paid"),dict(status="cancelled",amount=1)]:
+                self.http.post.return_value.json.return_value = self.bill | result
+                self.assertEqual(action().status_code, 409)
+            self.http.post.return_value.json.return_value = dict(self.bill, status="cancelled")
+            action().raise_for_status()
+            self.assertTrue(self.http.post.call_args.args[0].endswith("/withdraw"))
+            self.assertEqual(self.guest.post(self.url, json={}).status_code, 409)
+            self.assertEqual(action().status_code, 409)
+            self.assertEqual(state()["requote"], 1)
+            self.assertEqual(state()["total"], self.total)
+            offer_path=f"/api/admin/orders/{self.code}/price"
+            offer=self.manager.post(offer_path,json={"version":state()["version"],"amount":self.total-500,"reason":"скидка"}).raise_for_status().json()
+            decision={"offer":offer["id"],"choice":"accept","version":offer["version"]}
+            p=f"/api/orders/{self.code}/price"
+            self.assertEqual(self.other.post(p,json=decision).status_code,403)
+            self.assertEqual(self.guest.post(self.url,json={}).status_code,409)
+            self.guest.post(p,json=decision).raise_for_status()
+            self.assertEqual(self.guest.post(p,json=decision).status_code,409)
+            self.assertEqual(state()["total"],self.total-500)
+            self.assertFalse(state()["requote"])
+            old=self.bill["external"]
+            self.http.post.side_effect=create
+            self.guest.post(self.url,json={}).raise_for_status()
+            self.assertNotEqual(old,self.bill["external"])
+            self.assertEqual(self.bill["amount"],(self.total-500)*100)
+
     def hook(self, pid="p1", event="payment.succeeded"):
         return self.other.post(
             "/api/yookassa",

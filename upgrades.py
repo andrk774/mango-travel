@@ -103,7 +103,17 @@ DEMO_POINTS = {
 
 
 def migrate(c, demo):
+    import groups as group_travel
+    group_travel.migrate(c)
     migrate_02(c, demo)
+    columns = {r[1] for r in c.execute("PRAGMA table_info(tours)")}
+    if "quota_pool" not in columns:
+        c.execute("ALTER TABLE tours ADD COLUMN quota_pool TEXT NOT NULL DEFAULT ''")
+    if "family" not in columns:
+        c.execute("ALTER TABLE tours ADD COLUMN family TEXT NOT NULL DEFAULT '{}'")
+    if "access_route" not in columns:
+        c.execute("ALTER TABLE tours ADD COLUMN access_route TEXT NOT NULL DEFAULT '{}'")
+    c.execute("CREATE INDEX IF NOT EXISTS tours_by_pool ON tours(quota_pool)")
     if "requested_reserve" not in {
         r[1] for r in c.execute("PRAGMA table_info(orders)")
     }:

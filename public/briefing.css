@@ -1,0 +1,133 @@
+.bf,
+.bf *,
+.bf-dialog {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bf .bf-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 12px;
+}
+.bf fieldset {
+  border-radius: 14px;
+  border: 1px solid #aed2c3;
+  padding: 16px;
+}
+.bf figure {
+  margin: 0;
+}
+.bf figure button {
+  background: #e8f1ec;
+  border-radius: 8px;
+  width: 100%;
+  padding: 4px;
+}
+.bf figure img {
+  max-width: 100%;
+  object-fit: contain;
+}
+.bf figure[hidden] {
+  display: none;
+}
+.bf label {
+  display: block;
+  margin-bottom: 8px;
+}
+.bf :is(select, input:not([type="checkbox"])) {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  max-width: 100%;
+}
+.bf form,
+.bf form section {
+  display: grid;
+  gap: 12px;
+}
+.bf article {
+  border-left: 3px solid #126754;
+  padding: 8px 16px;
+}
+.bf-dialog {
+  background: white;
+  width: min(720px, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+  border-radius: 16px;
+  padding: 14px;
+  border: none;
+}
+.bf-dialog::backdrop {
+  background: #0a284888;
+}
+.bf-dialog div {
+  width: 100%;
+  max-height: 60vh;
+  overflow: auto;
+}
+.bf-dialog div img {
+  max-width: none;
+  height: auto;
+  display: block;
+}
+.bf-dialog .soft {
+  margin: 3px;
+}
+.bf-scroll {
+  isolation: isolate;
+  overflow-x: auto;
+  max-width: 100%;
+  margin-top: 12px;
+  border-radius: 10px;
+  border: 1px solid #bad6cf;
+}
+#bf-pin {
+  max-width: 100%;
+  min-width: 0;
+}
+#bf-pin select {
+  width: 100%;
+  max-width: 100%;
+}
+.bf-scroll table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.bf-scroll :is(th, td) {
+  width: clamp(108px, 35vw, 185px);
+  max-width: clamp(108px, 35vw, 185px);
+  min-width: clamp(108px, 35vw, 185px);
+  padding: 10px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  color: #193b47;
+}
+.bf-scroll :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: #e0f5ea;
+  border-right: 1px solid #bad6cf;
+}
+.bf-scroll small {
+  display: block;
+  color: #476a75;
+  margin-bottom: 4px;
+}
+.bf-diff {
+  background: #eff9f3;
+  padding: 16px 20px;
+  border-radius: 16px;
+  overflow-wrap: anywhere;
+  margin: 20px 0;
+}
+.bf-diff del {
+  color: #783742;
+}
+.bf-diff ins {
+  color: #145442;
+}

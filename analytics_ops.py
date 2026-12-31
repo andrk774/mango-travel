@@ -133,7 +133,7 @@ def margin(c, d):
     )
 
 
-def feed_preview(c, body):
+def feed_preview(c, body, full=False):
     """A row is a supplier/product key. Never partially apply a bad snapshot."""
     raw = body.get("offers")
     if not isinstance(raw, list) or not 1 <= len(raw) <= 500:
@@ -159,6 +159,8 @@ def feed_preview(c, body):
     bad = unknown = matched = changed = 0
     faults = []
     changes = []
+    alarms = []
+    remap = []
     for i, x in enumerate(parsed, 1):
         issue = ""
         if not x:
@@ -169,6 +171,7 @@ def feed_preview(c, body):
             issue = "Прайс просрочен или получен из будущего"
         elif x.key not in bound:
             unknown += 1
+            remap.append({"row":i,"key":x.key})
             faults.append(dict(row=i, reason="Нет привязки, строка будет пропущена"))
             continue
         else:
@@ -180,12 +183,14 @@ def feed_preview(c, body):
             bad += 1
             continue
         matched += 1
+        for anomaly in supply.suspicious(t,header.generated_at,x):
+            alarms.append({"key":x.key,"day":anomaly})
         old = {day: supply.rate(t, day) for day in json.loads(t["dates"])}
         new = {day: r.model_dump() for day, r in x.rates.items()}
         for day in sorted(old.keys() | new.keys()):
             if old.get(day) != new.get(day):
                 changed += 1
-                if len(changes) < 250:
+                if full or len(changes) < 250:
                     changes.append(
                         dict(
                             key=x.key, day=day, before=old.get(day), after=new.get(day)
@@ -194,7 +199,7 @@ def feed_preview(c, body):
     missing = sorted(
         t["title"]
         for key, t in bound.items()
-        if key not in counts and t["active"] and t["synced_at"]
+        if not header.partial and key not in counts and t["active"] and t["synced_at"]
     )
     ok = matched > 0 and not bad
     return dict(
@@ -204,6 +209,9 @@ def feed_preview(c, body):
         changed=changed,
         faults=faults,
         changes=changes,
+        partial=header.partial,
+        alarms=alarms,
+        remap=remap,
         missing=missing,
         token=supply.feed_revision(bound, supply.Feed.model_validate(body))
         if ok
@@ -217,10 +225,10 @@ class Decision(supply.Exact):
 
 def register(app, staff_only):
     @app.post("/api/admin/feed/preview")
-    def preview(request: Request, d: dict):
+    def preview(request: Request, d: dict, full: bool=False):
         with db() as c:
             staff_only(request, c)
-            return feed_preview(c, d)
+            return feed_preview(c, d, full)
 
     @app.get("/api/admin/checks")
     def dashboard(request: Request):

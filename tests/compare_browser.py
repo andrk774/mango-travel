@@ -153,6 +153,9 @@ def run():
         p.click("#book [type=submit]")
         expect(p.locator("#book [role=alert]")).to_contain_text("Повторите расчёт")
         assert db.execute("SELECT COUNT(*) FROM orders").fetchone()[0] == 0
+        expect(p.locator("#mc-consent")).not_to_be_checked()
+        expect(p.locator("#mc-quote")).to_be_disabled()
+        p.check("#mc-consent")
         p.click("#mc-quote")
         p.check('[name="mc-option"][value="2"]')
         p.click("#book [type=submit]")

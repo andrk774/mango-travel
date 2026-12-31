@@ -1944,3 +1944,10 @@ progress {
     display: none;
   }
 }
+.mt-planner { margin: 14px 0; padding: 16px; background: #f2f7ff; border-radius: 18px; color: #182e54; overflow-wrap:anywhere }
+.mt-planner summary { cursor:pointer; font-weight:700 }
+.mt-planner .mt-window { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr)); gap: 10px; margin:12px 0 }
+.mt-planner .mt-window > *,.mt-planner input { min-width:0; max-width:100% }
+.mt-planner input[type=checkbox] { width: 18px; height:18px; vertical-align:middle }
+.mt-planner [role=alert] { color:#ad2044 }
+.mt-planner article { border-top: 1px solid #bed1eb; padding:12px 0 }

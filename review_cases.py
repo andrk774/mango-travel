@@ -77,7 +77,7 @@ def sync(c):
     # Inspect the FINAL state in the same transaction. A successful refund updates
     # two tables and must not create a transient incident between the two writes.
     now = int(time.time())
-    for row in c.execute("""SELECT o.code,o.state,o.paid,o.payment,o.total,o.refunded,
+    for row in c.execute("""SELECT o.code,o.state,o.paid,o.payment,o.pay_key,o.total,o.refunded,
                 p.status AS policy, COALESCE(sum(r.amount) FILTER(WHERE r.status='succeeded'),0) AS settled,
                 count(*) FILTER(WHERE r.status='unknown' AND r.created<=unixepoch()-60) AS unknown
                 FROM review_dirty d JOIN orders o ON d.code=o.code
@@ -91,6 +91,11 @@ def sync(c):
             reason = "amount"
         elif row["settled"] and (not row["paid"] or not row["payment"]):
             reason = "unpaid"
+        elif (
+            row["paid"] and row["pay_key"] and row["payment"]
+            and row["state"] in ("new", "contact") and row["refunded"] < row["total"]
+        ):
+            reason = "late_payment"
         elif row["unknown"]:
             reason = "unverified"
         elif (

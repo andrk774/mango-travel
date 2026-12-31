@@ -14,6 +14,7 @@ import integrations as ext
 import supply
 import travel_service
 import finance
+import briefing
 
 
 def now():
@@ -80,6 +81,9 @@ def backup(dest):
                 dst.execute("PRAGMA secure_delete=ON")
                 dst.execute("UPDATE travel_followup SET uploaded=NULL,notice=NULL WHERE code IN (SELECT code FROM travel_attachments)")
                 dst.execute("DELETE FROM travel_attachments")
+                dst.execute("DELETE FROM journey_photos")
+                dst.execute("DELETE FROM journey_packets")
+                dst.execute("DELETE FROM journey_grants")
                 # Never reactivate single-use chat numbers after a restore.
                 dst.execute("DELETE FROM trip_handoff")
                 dst.commit()
@@ -117,6 +121,10 @@ def auto_backup():
 def purge():
     with db(True) as c:
         c.execute("DELETE FROM trip_handoff WHERE expires<=?", (now(),))
+        c.execute("DELETE FROM empty_dates WHERE stamp<unixepoch()-7776000")
+        c.execute("DELETE FROM journey_grants WHERE until_ts<=unixepoch()")
+        c.execute("DELETE FROM journey_photos WHERE expires<=unixepoch()")
+        c.execute("DELETE FROM journey_packets WHERE expires<=unixepoch()")
         removed = c.execute(
             "DELETE FROM travel_attachments WHERE expires<=?", (now(),)
         ).rowcount
@@ -132,6 +140,7 @@ def schedule():
         plan["feed"] = (max(60, int(os.getenv("FEED_INTERVAL", "900"))), supply.sync)
     if ext.pay_ready():
         plan["finance"] = (120, finance.poll)
+    plan["brief"]=(60,briefing.tick)
     plan["purge"] = (3600, purge)
     return plan
 

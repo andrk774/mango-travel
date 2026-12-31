@@ -250,11 +250,13 @@ function itineraryFields(t) {
     .join("\n");
   return `<details class="mt-fields" ${t.supplier ? "open" : ""}><summary>Тарифы, поставщик и карта</summary>
  <div class="two">${input("Поставщик", "supplier", t.supplier, 'maxlength=120 placeholder="Собственные места"')}${input("Код тура в прайсе", "feed_key", t.feed_key, 'maxlength=96 placeholder="Например, altai-01"')}</div>
+ ${input("Код общей квоты на дату", "quota_pool", t.quota_pool || "", 'maxlength=48 placeholder="hotel-1-room-2"')}
+ <small>Для своих туров укажите одинаковый код и число мест. Остаток на дату общий для всех туров с этим кодом. Оставьте пустым для отдельного учёта.</small>
  <small>Для тура с кодом прайса продажи начнутся после импорта. При подтверждении партнёрского тура потребуется номер брони.</small>
  ${field("Даты с особой ценой и квотой", `<textarea name="rates" rows="3" placeholder="2027-07-10 | 82000 | 8" ${t.feed_key ? "readonly" : ""}>${esc(rates)}</textarea>`)}
  <small>Дата | ₽ за человека | мест. Одна дата из списка заездов на строку. Ноль закрывает продажи.</small>
  ${field("Остановки на карте", `<textarea name="points" rows="4" placeholder="Кремль | 55.798 | 49.106">${esc(points)}</textarea>`)}
- <small>Название | широта | долгота. Каждая точка с новой строки в порядке посещения.</small></details>`;
+ <small>Название | широта | долгота. Каждая точка с новой строки в порядке посещения.</small></details>${editAccess(t)}${Family.editor(t)}`;
 }
 function parseTrip(v) {
   function lines(s) {
@@ -296,6 +298,7 @@ function controlRoom() {
     finance: "Сверка с ЮKassa",
     backup: "Резервная копия",
     feed: "Обновление прайса",
+    brief: "Напоминания по поездкам",
     purge: "Удаление вложений по сроку",
   };
   const tasks = jobs.configured
@@ -327,28 +330,61 @@ function controlRoom() {
     }
     await inspectFeed(value);
   });
+  let queryRevision=0;
   if (desk.samo)
     submit("#samo", async (v) => {
+      const serial=++queryRevision;
       $("#samo-results").textContent = "";
       if (v.ages && !/^\s*\d{1,2}(\s*,\s*\d{1,2})*\s*$/.test(v.ages))
         throw Error("Проверьте возраст детей.");
-      const results = await api("admin/samo", {
+      const original = {
         ...v,
         ages: v.ages ? v.ages.split(",").map((s) => +s) : [],
-      });
-      $("#samo-results").innerHTML =
-        results
-          .map(
-            (t) =>
-              `<div class="summary"><b>${esc(t.tour)} · ${esc(t.hotel)}</b><p>${esc([t.checkIn, t.town, t.meal, t.room, t.price, t.currency, t.convertedPrice].join(" "))}</p><small>${esc(t.id)}</small></div>`,
-          )
-          .join("") || "<p>Предложений нет.</p>";
+      };
+      const box = $("#samo-results");
+      const show = async (page, previous) => {
+        const results = await api("admin/samo", { ...original, page });
+        if (!box.isConnected || serial !== queryRevision) return;
+        if (page > 1 && (!results.length || JSON.stringify(results) === previous))
+          throw Error("Дополнительных предложений поставщик не вернул.");
+        box.innerHTML = results.map((t) =>
+          `<div class="summary"><b>${esc(t.tour)} · ${esc(t.hotel)}</b><p>${esc([t.checkIn, t.town, t.meal, t.room, t.price, t.currency, t.convertedPrice].join(" "))}</p><small>${esc(t.id)}</small></div>`
+        ).join("") || "<p>Предложений нет.</p>";
+        const info = document.createElement("p");
+        info.textContent = "Страница " + page + " · взрослых " + original.adults +
+          " · детей " + original.ages.length +
+          (original.ages.length ? " · возраст " + original.ages.join(", ") : "");
+        box.prepend(info);
+        const controls = document.createElement("div");
+        const navigate = (target, label) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "soft";
+          btn.textContent = label;
+          btn.onclick = async () => {
+            const buttons = controls.querySelectorAll("button");
+            buttons.forEach(b => b.disabled = true);
+            try {
+              await show(target, JSON.stringify(results));
+            } catch (e) {
+              if (controls.isConnected && serial === queryRevision) toast(e.message);
+            } finally {
+              buttons.forEach(b => b.disabled = false);
+            }
+          };
+          controls.append(btn);
+        };
+        if (page > 1) navigate(page - 1, "Предыдущая страница");
+        if (results.length && page < 100) navigate(page + 1, "Следующая страница");
+        box.append(controls);
+      };
+      await show(1);
     });
 }
 function samoSearch() {
   return `<form id="samo"><div class="two">${input("Код страны", "country", "", "required type=number min=1")}${input("Код города вылета", "origin", "", "required type=number min=1")}${input("Вылет", "start", "", "required type=date min=" + data.today)}${input("Ночи", "nights", 7, "required type=number min=1 max=90")}${input("Взрослые", "adults", 2, "required type=number min=1 max=10")}${input("Возраст детей через запятую", "ages", "", 'placeholder="4, 7"')}</div>
  ${errorBlock}<button type="submit" class="primary">Найти предложения</button></form>
- <small>До 50 вариантов первой страницы. Цены и места подтвердите у поставщика перед бронированием.</small><div id="samo-results"></div>`;
+ <small>До 50 предложений на страницу. Постраничный поиск зависит от поставщика. Цены и места подтвердите у поставщика перед бронированием.</small><div id="samo-results"></div>`;
 }
 Object.assign(actions, {
   runJob: async (b) => {
@@ -388,3 +424,72 @@ Object.assign(actions, {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   },
 });
+
+const accessSections = {
+  arrival: "От высадки до отеля", entrance: "Вход в здание", lift: "Лифт или путь до этажа",
+  corridor: "Коридор", room: "Вход в номер", deck: "Настил на пляже",
+  water: "Спуск в воду", chair: "Специальное кресло на пляже",
+};
+const accessStatus = {
+  unknown: "Нет сведений", level: "Без ступеней", steps: "Есть ступени",
+  ramp: "Есть пандус", lift: "Есть подъёмник", barrier: "Недоступно",
+  available: "В наличии",
+};
+function editAccess(t) {
+  return '<details class="mt-fields"><summary>Доступность маршрута и пляжа</summary>' +
+    '<p>Каждый участок проверяется отдельно. Укажите публичный источник, без личных контактов.</p>' +
+    Object.entries(accessSections).map(([key,label])=>{
+      const pref = "access_"+key+"_", v = t.access_route?.[key] || {};
+      return '<details><summary>'+label+'</summary>' +
+        field("Условия", '<select name="'+pref+'status">'+Object.entries(accessStatus)
+          .filter(([id])=>key==="chair"?["available","barrier","unknown"].includes(id):id!=="available")
+          .map(([id,name])=>option(id,name,v.status || "unknown")).join("")+"</select>") +
+        input("Ширина в см",pref+"width",v.width || "",'type="number" min="15" max="1000"') +
+        input("Источник",pref+"source",v.source || "",'maxlength="90"') +
+        input("Дата проверки",pref+"checked",v.checked || "",'type="date"') +
+        input("Уклон участка, %",pref+"slope",v.slope ?? "",'type="number" min="1" max="100"') +
+        input("Уклон обхода, %",pref+"detourSlope",v.detourSlope ?? "",'type="number" min="0" max="100"') +
+        input("Обход препятствия",pref+"detour",v.detour || "",'maxlength="160"') +
+        input("Дополнительные минуты",pref+"minutes",v.minutes || "",'type="number" min="1" max="720"') +
+        "</details>";
+    }).join("")+"</details>";
+}
+function readAccess(values) {
+  const route={};
+  for(const section of Object.keys(accessSections)){
+    const v={};
+    for(const key of ["status","width","source","checked","detour","minutes","slope","detourSlope"]){
+      const k="access_"+section+"_"+key;
+      const value=String(values[k]||"").trim();
+      delete values[k];
+      if(value && (key!=="status" || value!=="unknown"))
+        v[key]=["width","minutes","slope","detourSlope"].includes(key)?Number(value):value;
+    }
+    if(Object.keys(v).length) route[section]=v;
+  }
+  return route;
+}
+function routeAccess(t){
+  return '<details class="mt-fields" id="accessRoute"><summary>Путь до номера и доступность пляжа</summary>' +
+    '<p>Неизвестные участки стоит уточнить до бронирования. Ширина сама по себе не гарантирует проезд.</p>' +
+    input("Ширина кресла в см для сравнения","chairWidth","","type=number min=1 max=1000") +
+    Object.entries(accessSections).map(([key,label])=>{
+      const row=t.access_route?.[key] || {};
+      return '<p><strong>'+label+'</strong> · '+esc(accessStatus[row.status] || accessStatus.unknown)+
+        (row.width?' · '+esc(row.width)+' см <output data-width="'+esc(row.width)+'"></output>':'')+
+        (row.slope!=null?'<br>Уклон '+esc(row.slope)+'% → '+esc(row.detourSlope)+'% по обходу':'')+(row.detour?'<br>Обход · '+esc(row.detour)+' (+'+esc(row.minutes)+' мин)':'')+
+        (row.source?'<br><small>'+esc(row.source)+' · '+esc(row.checked)+'</small>':'')+'</p>';
+    }).join('')+'</details>';
+}
+function bindWidths(){
+  const chair=$("#accessRoute input");
+  if(!chair)return;
+  chair.oninput=()=>{
+    const cm=chair.valueAsNumber;
+    for(const out of document.querySelectorAll("#accessRoute output")){
+      const space=Number(out.dataset.width)-cm;
+      out.textContent=!chair.validity.valid || !cm ? "" :
+        space<=0 ? " · нет запаса ширины" : " · запас "+space+" см";
+    }
+  };
+}

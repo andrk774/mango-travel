@@ -22,6 +22,7 @@ function queueSection(review) {
     amount: "Итог отличается от суммы проведённых возвратов",
     unpaid: "Не найдена подтверждённая оплата",
     unverified: "Платёжный сервис не подтвердил возврат",
+    late_payment: "Оплата поступила без подтверждённой брони. Сверьте платёж и возврат.",
     balance: "После отмены остался невозвращённый платёж",
     pending: "Нужно проверить учебный полис",
   };
@@ -172,6 +173,11 @@ async function inspectFeed(value) {
     "Проверка прайса",
     `<div id="feed-review">
     <p>Совпало кодов · ${r.matched}. Ошибки · ${r.bad}. Пропусков · ${r.ignored}. Изменения по датам · ${r.changed}.</p>
+    ${r.partial?"<p>Частичный прайс. Другие коды не проверяются. Даты перечисленных туров заменятся целиком.</p>":""}
+    ${r.remap.map(f=>`<label>Привязать ${esc(f.key)} на этот импорт<select data-remap="${f.row}"><option value="">Пропустить</option>${desk.tours.filter(t=>t.feed_key&&!value.offers.some(v=>v.key===t.feed_key)).map(t=>`<option value="${esc(t.feed_key)}">${esc(t.title)} · ${esc(t.feed_key)}</option>`).join("")}</select></label>`).join("")}
+    ${r.remap.length?'<button type="button" class="soft" id="feed-remap">Пересчитать привязки</button>':""}
+    ${r.changed?'<button type="button" class="soft" id="feed-export">Все отличия JSON</button>':""}
+    ${r.alarms.length?`<p class="mt-late">Падение цены в десять раз за час. Проверьте все строки до подтверждения.</p><details><summary>Аномальные тарифы · ${r.alarms.length}</summary>${r.alarms.map(x=>"<p>"+esc(x.key)+" · "+esc(x.day)+"</p>").join("")}</details>`:""}
     ${r.faults.map((f) => `<p class="mt-late">Строка ${f.row} — ${esc(f.reason)}</p>`).join("")}
     ${r.missing.length ? '<p class="mt-late">Пропущены ранее загруженные направления — ' + r.missing.map(esc).join(", ") + ". До истечения срока останутся прежние цены.</p>" : ""}
     ${r.changes
@@ -181,14 +187,32 @@ async function inspectFeed(value) {
       )
       .join("")}
     ${r.changed > r.changes.length ? "<small>Показаны первые 250 изменений.</small>" : ""}
-    ${r.token ? `<form id="feed-commit">${errorBlock}<button type="submit" class="primary">Применить прайс</button></form>` : "<p>Импорт недоступен. Проверьте коды и исправьте ошибки.</p>"}
+    ${r.token ? `<form id="feed-commit">${r.alarms.length?'<label class="check"><input type="checkbox" name="approve" required>Сверил падение цен с поставщиком</label>':""}${errorBlock}<button type="submit" class="primary">Применить прайс</button></form>` : "<p>Импорт недоступен. Проверьте коды и исправьте ошибки.</p>"}
   </div>`,
     true,
   );
+  const remap=$("#feed-remap"), download=$("#feed-export");
+  if(remap) remap.onclick=async()=>{
+    const copy=structuredClone(value);
+    for(const item of document.querySelectorAll("#feed-review [data-remap]"))
+      if(item.value)copy.offers[Number(item.dataset.remap)-1].key=item.value;
+    try{await inspectFeed(copy)}catch(err){toast(err.message)}
+  };
+  if(download)download.onclick=async()=>{
+    download.disabled=true;
+    try {
+      const full=await api("admin/feed/preview?full=true",value);
+      if (full.token!==r.token||full.changed!==r.changed) throw Error("Каталог изменился. Проверьте прайс заново.");
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(full.changes)],{type:"application/json"}));
+      a.download="travel-price-changes.json";a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    }catch(err){toast(err.message)}finally{download.disabled=false}
+  }
   if (r.token)
-    submit("#feed-commit", async () => {
+    submit("#feed-commit", async (v) => {
       const form = $("#feed-commit");
-      const result = await api("admin/feed?revision=" + r.token, value);
+      const result = await api("admin/feed?revision=" + r.token + (v.approve?"&approve=true":""), value);
       if (form.isConnected) dlg.close();
       await office();
       toast("Изменено туров · " + result.changed);

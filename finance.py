@@ -93,7 +93,10 @@ def reconcile(o):
         if (
             not cur
             or cur["pay_key"] != o["pay_key"]
-            or cur["state"] not in ("confirmed", "completed", "cancelled")
+            or cur["total"] != o["total"] or cur["code"] != o["code"]
+            or (cur["state"] not in ("confirmed", "completed", "cancelled") and not (
+                cur["state"] in ("new", "contact") and cur["payment"] == pid and
+                cur["pay_key"] and paid and status == "succeeded"))
         ):
             conflict("Заявка изменилась.")
         if cur["payment"] and cur["payment"] != pid:
@@ -131,7 +134,10 @@ def reconcile(o):
                 ),
             )
             if paid:
-                audit(c, o["code"], "Оплата подтверждена")
+                late = cur["state"] in ("new", "contact", "cancelled")
+                if late:
+                    c.execute("UPDATE orders SET hold_until=0 WHERE id=?", (o["id"],))
+                audit(c, o["code"], "Оплата без действующей брони. Нужна сверка." if late else "Оплата подтверждена")
     return dict(paid=paid, status=status, url=url if status == "pending" else None)
 
 

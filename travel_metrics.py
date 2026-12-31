@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS compare_empty(
  journey TEXT NOT NULL,month TEXT NOT NULL,budget TEXT NOT NULL,party TEXT NOT NULL,stamp INTEGER NOT NULL,
  PRIMARY KEY(journey,month,budget,party));
 CREATE INDEX IF NOT EXISTS compare_empty_stamp ON compare_empty(stamp);
+CREATE TABLE IF NOT EXISTS empty_dates(
+ event TEXT PRIMARY KEY, departure TEXT NOT NULL, people INTEGER NOT NULL, children INTEGER NOT NULL,
+ rooms INTEGER NOT NULL, stamp INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS empty_dates_stamp ON empty_dates(stamp);
 CREATE TABLE IF NOT EXISTS compare_plans(
  month TEXT PRIMARY KEY, trips INTEGER NOT NULL, average INTEGER NOT NULL, refunds INTEGER NOT NULL,
  revision INTEGER NOT NULL);
@@ -51,6 +55,21 @@ class EmptySearch(Strict):
     month: str = Field(pattern=r"^(any|20[0-9]{2}-(0[1-9]|1[0-2]))$")
     budget: Literal["any", "low", "mid", "high", "premium"]
     party: Literal["2", "3-4", "5-8", "9-12"]
+    start:str=Field(default="",max_length=10)
+    people:int=Field(default=0,ge=0,le=12)
+    children:int=Field(default=0,ge=0,le=11)
+    consent:bool=False
+    rooms:bool=False
+
+    @model_validator(mode="after")
+    def validate_counts(self):
+        if any([self.people,self.children,self.rooms,self.start,self.consent]):
+            band="2" if self.people==2 else "3-4" if self.people<=4 else "5-8" if self.people<=8 else "9-12"
+            if not(self.consent and self.people>=2 and self.people>self.children and band==self.party and
+                   date.fromisoformat(self.start).isoformat()==self.start and self.start[:7]==self.month and
+                   (not self.rooms or self.children)):
+                raise ValueError()
+        return self
 
 
 class InsuranceStep(Strict):
@@ -129,6 +148,10 @@ def observe(c, v, event):
 def empty(c, d):
     now = int(time.time())
     c.execute("DELETE FROM compare_empty WHERE stamp < ?", (now - RETENTION,))
+    c.execute("DELETE FROM empty_dates WHERE stamp < ?", (now - RETENTION,))
+    if d.consent:
+        event=hashlib.sha256(f"{d.journey}/{d.start}/{d.people}/{d.children}".encode()).hexdigest()
+        c.execute("INSERT OR IGNORE INTO empty_dates VALUES(?,?,?,?,?,?)",(event,d.start,d.people,d.children,d.rooms,now))
     c.execute(
         "INSERT OR IGNORE INTO compare_empty VALUES(?,?,?,?,?)",
         (d.journey, d.month, d.budget, d.party, now),
@@ -345,6 +368,8 @@ def report(c, month):
         "variants": variants,
         "prices": prices,
         "searches": searches,
+        "dates":[dict(r) for r in c.execute("""SELECT departure,people,children,sum(rooms) AS shortage,count(*) AS n FROM empty_dates
+            WHERE stamp>=? GROUP BY departure,people,children ORDER BY n DESC,departure LIMIT 100""",(since,))],
         "demand": demand(c, today),
         "finance": finance(c, month or today.strftime("%Y-%m")),
     }

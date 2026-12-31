@@ -179,7 +179,10 @@ class Checks(unittest.TestCase):
             len(self.manager.post(endpoint + "/preview", json=newer).json()["missing"]),
             1,
         )
-        self.manager.post(endpoint, json=newer).raise_for_status()
+        self.assertEqual(self.manager.post(endpoint, json=newer).status_code, 409)
+        approved = self.manager.post(endpoint+"/preview", json=newer).json()
+        self.assertEqual(approved["alarms"], [{"key":"one","day":day}])
+        self.manager.post(endpoint+"?approve=true&revision="+approved["token"], json=newer).raise_for_status()
         with storage.db() as c:
             products = {t["title"]: t for t in tour_ops.supplier_status(c)}
             a, b = [

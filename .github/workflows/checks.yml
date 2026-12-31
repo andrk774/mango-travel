@@ -19,11 +19,20 @@ jobs:
           python-version: '3.12'
       - name: Install application and test dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends espeak-ng
           python -m pip install -r requirements.txt pytest==9.0.2 playwright==1.58.0
           python -m playwright install --with-deps chromium
       - name: Isolated API, operations and exported PDF
         run: |
           python tests/api.py
+          python tests/test_shared_quota.py
+          python tests/test_groups.py
+          python tests/test_journey_ops.py
+          python tests/test_briefing.py
+          python -m unittest discover -s tests -p test_samo_https.py
+          python -m unittest discover -s tests -p test_trip_chat.py
+          node tests/planner.cjs
           python tests/operations.py
           python tests/payments.py
           python tests/restart.py
@@ -39,6 +48,10 @@ jobs:
         run: |
           python tests/catalog_browser.py
           python tests/agency_browser.py
+          python tests/journey_browser.py
+          python tests/briefing_browser.py
+          python tests/shortlist_browser.py
+          python tests/trip_chat_browser.py
           python tests/metrics_browser.py
           python tests/analytics_ops_browser.py
           python tests/supplier_browser.py

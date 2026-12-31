@@ -49,7 +49,9 @@ const statusNames = {
 };
 function paymentLabel(o) {
   if (o.refunded) return o.refunded === o.total ? "Возврат" : "Частичный возврат";
+  if (o.paid && !["confirmed","completed"].includes(o.state)) return "Оплата на сверке · место не подтверждено";
   if (o.paid) return "Оплачено";
+  if (o.requote) return "Цена на согласовании · оплата приостановлена";
   if (!o.hold) return "";
   if (o.hold.returned) return "Учебный возврат";
   if (!o.hold.settled) return "Учебный резерв";
@@ -277,12 +279,12 @@ function homePage() {
  <div class="inspire">${ic("Compass", 44)}<div><h2>Подберём путешествие?</h2><p>Укажите бюджет и интересы, и мы подскажем, куда поехать.</p></div><button class="primary" data-a="match">Подобрать тур ${ic("ArrowRight")}</button></div>
  </div>`;
 }
-function avail(t, selectedDate = filters.date) {
+function avail(t, selectedDate = filters.date, ignoreRoom=false) {
   return Object.keys(t.slots).filter(
     (d) =>
       t.slots[d] >= filters.people &&
       (!(+filters.budget > 0) || fare(t, d) <= +filters.budget) &&
-      (!selectedDate || d === selectedDate),
+      (!selectedDate || d === selectedDate) && tripPlanner.fits(t,d,undefined,ignoreRoom),
   );
 }
 const query = () =>
@@ -293,7 +295,7 @@ function cards(tours) {
   return `<div class="cards">${tours
     .map((t, i) => {
       const choices = avail(t);
-      if (filters.sort !== "date")
+      if (filters.sort !== "date" && !tripPlanner.chronological())
         choices.sort((a, b) => fare(t, a) - fare(t, b));
       const first =
         choices[0] ||
@@ -324,6 +326,7 @@ function catalog() {
     wrap(`<div class="row title"><h1>Каталог туров</h1><button class="all" data-a="match">${ic("Compass")} Подобрать тур</button></div>${searchBox()}
  <div class="filters">${["", ...data.categories].map((c) => `<button class="chip" data-a="category" aria-pressed="${filters.category === c}" data-id="${esc(c)}">${esc(c || "Все туры")}</button>`).join("")}
  <button class="chip" data-a="budget">${ic("SlidersHorizontal", 16)} ${+filters.budget ? "До " + money(filters.budget) : "Бюджет"}</button></div>
+ <details id="planner" class="mt-planner"></details><div id="leaveHint"></div>
  <div id="mc-shortlist" aria-live="polite"></div><div class="row sort"><span id="results"></span><select id="sort" aria-label="Сортировка">${Object.entries(
    {
      popular: "По популярности",
@@ -335,6 +338,7 @@ function catalog() {
  )
    .map(([k, s]) => option(k, s, filters.sort))
    .join("")}</select></div><div id="tours"></div>`);
+  tripPlanner.mount();
   $("#sort").onchange = (e) => {
     filters.sort = e.target.value;
     renderResults();
@@ -359,7 +363,8 @@ function calendarDates() {
 }
 function renderResults() {
   const list = data.tours.filter((t) => matchesTrip(t) && avail(t).length);
-  if (!list.length) mangoCompare.emptySearch(filters);
+  tripPlanner.suggest(list);
+  if (!list.length) mangoCompare.emptySearch(filters,tripPlanner.shortage());
   if (filters.sort === "total")
     list.sort(
       (a, b) => filters.people * lowFare(a) - filters.people * lowFare(b),
@@ -508,6 +513,7 @@ function detail(t) {
     return;
   }
   cardTour = t;
+  shortlist.seen(t);
   const dates = Object.entries(t.slots).filter(([d, n]) => n > 0);
   const first =
     (Object.hasOwn(t.slots, params.get("start")) &&
@@ -531,8 +537,11 @@ function detail(t) {
      : "<p>Свободных мест нет.</p>"
  }
  ${data.demo ? "<small>Демонстрационный тур. Реальные брони не оформляются.</small>" : ""}</aside>
- <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}<h2>В стоимость входит</h2>${bullets(t.includes)}
+ <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}${routeAccess(t)}${data.role?`<a class="soft" href="/account?section=brief&trip=${t.id}-${esc(t.dates.find(d=>d===params.get("start"))||t.dates[0])}">Сведения о заезде и подписка</a>`:""}${Family.panel(t)}${Itinerary.panel()}<h2>В стоимость входит</h2>${bullets(t.includes)}
  <p>Дорога до места встречи и обратно, визы и личные расходы оплачиваются отдельно, если в описании не указано иное.</p></section></div>`);
+  bindWidths();
+  Itinerary.bind();
+  Family.update(t,"");
   if (window.L) initRoute(t);
   if (dates.length && !t.search_only) {
     const f = $("#choose");
@@ -543,6 +552,7 @@ function detail(t) {
     }
     mangoCompare.bindDates(t);
     function calc() {
+      Family.update(t,f.elements.start.value);
       const count = +f.elements.people.value;
       if (!f.elements.start.value) {
         $("#unit").textContent = "—";
@@ -593,6 +603,7 @@ function booking(t, start, n) {
  <label class="check"><input type="checkbox" name="consent" required><span>Согласен на обработку данных для ответа на заявку. <a href="/?privacy=1" target="_blank" class="text">Условия</a></span></label>
  ${errorBlock}<button type="submit" class="primary full">Отправить заявку</button></form>`,
   );
+  draftTrip(t,start,n);
   const formId = mangoCompare.token();
   mangoCompare.bindForm(t, formId);
   const getPolicy = mangoCompare.bindInsurance(t, start, n);
@@ -617,6 +628,8 @@ function booking(t, start, n) {
       people: n,
       key: bookingKey,
     }).catch((err) => {
+      if (err.status === 409 && /страховк/i.test(err.message))
+        form.dispatchEvent(new Event("mc-expired"));
       if (err.message === "На эту дату не хватает мест.")
         mangoCompare.dateWarning(t, start, n, true);
       if (err.message === "Выберите актуальную дату.")
@@ -646,8 +659,9 @@ function booking(t, start, n) {
 function favorites() {
   const list = data.tours.filter((t) => favs.includes(t.id));
   main.innerHTML = wrap(
-    `<div class="row title"><h1>Избранное</h1>${list.length > 1 ? '<button class="soft" data-a="compare">Сравнить туры</button>' : ""}</div>${list.length ? cards(list) : noResult("Heart", "Здесь будут любимые туры", "Нажмите на сердечко на фотографии тура.", link("/catalog", "Выбрать тур", "primary"))}`,
+    `<div class="row title"><h1>Избранное</h1>${list.length > 1 ? '<button class="soft" data-a="compare">Сравнить туры</button>' : ""}</div>${data.role?'<button class="soft" id="teamPlans">Совместный выбор</button>':"<p>Войдите в кабинет, чтобы выбирать тур вместе.</p>"}${shortlist.changes(list)}${list.length ? cards(list) : noResult("Heart", "Здесь будут любимые туры", "Нажмите на сердечко на фотографии тура.", link("/catalog", "Выбрать тур", "primary"))}`,
   );
+  if($("#teamPlans"))$("#teamPlans").onclick=()=>TripGroups.overview().catch(e=>toast(e.message));
   mangoCompare.watchCards();
   paintFav();
 }
@@ -676,9 +690,11 @@ function compare() {
               : esc(t.title);
             return `<tr><td>${mangoCompare.sponsor(t)}${title}</td><td data-label="Ночей">${t.nights}</td><td data-label="За человека">${first ? money(fare(t, first)) : "—"}</td><td data-label="За группу"><b>${first ? money(total) : "Нет мест"}</b></td><td data-label="Дата заезда">${first ? dateLabel(first, true) : "—"}</td></tr>`;
           })
-          .join("")}</tbody></table></div>`,
+          .join("")}</tbody></table></div><details class="mt-planner" id="compareServices"></details>`,
       true,
     );
+    shortlist.pin(list,n);
+    tripPlanner.compare(list);
     $("#dialog select[name=people]").onchange = (e) => render(+e.target.value);
   }
   render(filters.people);
@@ -713,10 +729,11 @@ function orderHTML(o) {
   return `<article class="box order"><div class="row"><b>${o.code}</b>${badge(o)}</div><h2>${esc(o.title)}</h2><p>${dateLabel(o.start, true)} · ${people(o.people)} · ${money(o.total)}</p>
  ${o.hold ? `<p>Учебный резерв · ${money(o.hold.reserved)}${o.hold.settled ? ` · списано ${money(o.hold.captured)} · освобождено ${money(o.hold.released)}` : ""}</p>` : ""}
  ${o.net !== o.total ? `<p><strong>С учётом корректировок · ${money(o.net)}</strong></p>${o.hold ? "" : "<p>Нужна сверка с менеджером. Корректировка документа не подтверждает возврат денег.</p>"}` : ""}
- ${mangoCompare.policy(o)}${window.opsReminders(o)}${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
+ ${chatEntry(o)}${travelBudget.link(o)}${mangoCompare.policy(o)}${window.opsReminders(o)}${holdText(o)}${filesFor(o)}${o.refunded ? "<p>Возвращено " + money(o.refunded) + "</p>" : ""}
  <div class="buttons"><button class="soft" data-a="document" data-id="${o.code}">${ic("Printer", 16)} Маршрут и заявка</button>
  ${["new", "contact"].includes(o.state) ? `<button class="text" data-a="cancel" data-id="${o.code}">Отменить заявку</button>` : ""}
- ${data.payment && !o.hold && o.net === o.total && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
+ ${o.requote&&o.price_offer?.state==="pending"&&o.version===o.price_offer.version&&o.state==="confirmed"?`<p>Новая цена ${money(o.price_offer.after)} вместо ${money(o.price_offer.before)} · ${esc(o.price_offer.reason)} · ${esc(o.price_offer.comment)}. Согласование не списывает деньги.</p>${["accept","decline"].map(choice=>`<button class="soft" data-a="replyPrice" data-choice="${choice}" data-id="${o.code}">${choice==="accept"?"Согласовать сумму":"Отклонить цену"}</button>`).join("")}`:""}
+ ${data.payment && !o.requote && !o.hold && o.net === o.total && !(data.self_receipt && o.supplier) && o.state === "confirmed" && !o.paid ? `<button class="primary" data-a="pay" data-id="${o.code}">${data.mango_demo ? "Mango Bank · учебный счёт / проверка" : "Перейти к оплате"}</button>` : ""}</div></article>`;
 }
 async function account() {
   orders = await api("mine");
@@ -728,6 +745,7 @@ async function account() {
  <p>${data.role ? esc(data.email) : "Показаны гостевые заявки этого браузера. Чтобы отслеживать их на других устройствах, войдите или зарегистрируйтесь здесь."}</p>
  ${data.role || guestBilling ? tripNavigation("/account") : ""}
  ${orders.length ? orders.map(orderHTML).join("") : noResult("Luggage", "Заявок пока нет", "Найдите интересный маршрут в каталоге.", link("/catalog", "Каталог туров", "primary"))}`);
+  await tripGuideFromLink();
   const code = params.get("return");
   if (code && data.payment && orders.some((o) => o.code === code)) {
     history.replaceState({}, "", "/account");

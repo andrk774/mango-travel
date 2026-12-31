@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS trip_documents(
     event TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, stamp INTEGER NOT NULL,
     amount INTEGER NOT NULL, total INTEGER NOT NULL, actor INTEGER NOT NULL REFERENCES accounts,
     UNIQUE(code,event));
+CREATE TABLE IF NOT EXISTS demo_reimbursements(
+ id INTEGER PRIMARY KEY, doc INTEGER NOT NULL REFERENCES trip_documents ON DELETE CASCADE,
+ event TEXT UNIQUE NOT NULL, amount INTEGER NOT NULL, actor INTEGER REFERENCES accounts, stamp INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS trip_flights(
     id INTEGER PRIMARY KEY, code TEXT NOT NULL REFERENCES orders(code),
     previous TEXT NOT NULL, proposed TEXT NOT NULL, flight TEXT NOT NULL,
@@ -84,6 +87,10 @@ class Allocation(Input):
     company: int = Field(strict=True, gt=0, le=120_000_000)
     upgrade: int = Field(strict=True, gt=0, le=120_000_000)
 
+
+class Reimburse(Input):
+    event: str=Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
+    amount:int=Field(strict=True,gt=0,le=120_000_000)
 
 class Correction(Input):
     event: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
@@ -300,6 +307,13 @@ def service_state(c, o, staff):
             (code,),
         )
     ]
+    if storage.DEMO:
+        parts={}
+        for p in c.execute("""SELECT a.id,a.amount,a.doc FROM demo_reimbursements a JOIN trip_documents d ON a.doc=d.id WHERE d.code=? ORDER BY a.id""",(code,)):
+            parts.setdefault(p[2],[]).append({"id":p[0],"amount":p[1],"doc":p[2]})
+        for x in docs:
+            if x["kind"]=="adjust":
+                x["parts"]=parts.get(x["id"],[])
     fields = "id,flight,previous,proposed,status"
     if staff:
         fields += ",excerpt,start_offset"
@@ -682,6 +696,22 @@ def _register_documents(app, staff_only, session, owner):
                 split["company"],
                 s["user_id"],
             )
+
+    @app.post("/api/trip/{code}/reimburse/{doc_id}")
+    def reimburse(request:Request,code:str,doc_id:int,d:Reimburse):
+        with db(True) as c:
+            uid=staff_only(request,c)
+            require(storage.DEMO and 0<doc_id<2**63,"Только учебное размещение.",403)
+            doc=c.execute("SELECT -amount AS amount FROM trip_documents WHERE id=? AND code=? AND kind='adjust'",(doc_id,code)).fetchone()
+            require(doc,"Нет корректировки услуги.",404)
+            prior=c.execute("SELECT doc,amount FROM demo_reimbursements WHERE event=?",(d.event,)).fetchone()
+            if prior:
+                require(tuple(prior)==(doc_id,d.amount),"Номер возврата уже занят.",409)
+                return {"repeated":True}
+            count,amount=c.execute("SELECT count(*),coalesce(sum(amount),0) FROM demo_reimbursements WHERE doc=?",(doc_id,)).fetchone()
+            require(count<12 and amount+d.amount<=doc["amount"],"Сверьте сумму и количество частей.",409)
+            c.execute("INSERT INTO demo_reimbursements(doc,event,amount,actor,stamp) VALUES(?,?,?,?,?)",(doc_id,d.event,d.amount,uid,now()))
+            return {"remaining":doc["amount"]-amount-d.amount}
 
     @app.post("/api/trip/{code}/correction")
     def correct(request: Request, code: str, d: Correction):
