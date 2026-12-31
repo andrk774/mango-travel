@@ -88,12 +88,19 @@ def check(url, password, tmp):
         g.locator("#bf-pin select").select_option(str(t["id"]))
         anchor = g.locator(".bf-scroll th").first
         expect(anchor).to_contain_text(t["title"])
-        left = anchor.bounding_box()["x"]
-        diff = g.locator(".bf-scroll").evaluate(
-            "x=>{x.scrollLeft=240;return x.scrollLeft}"
+        expect(anchor).to_be_visible()
+        # Both toggle and change redraw the table. Measure the same live
+        # header before and after scrolling, without a gap between RPCs.
+        left, diff, right = anchor.evaluate(
+            """th => {
+                const scroller = th.closest('.bf-scroll');
+                const left = th.getBoundingClientRect().x;
+                scroller.scrollLeft = 240;
+                return [left, scroller.scrollLeft, th.getBoundingClientRect().x];
+            }"""
         )
         assert diff > 0
-        assert abs(anchor.bounding_box()["x"] - left) < 1
+        assert abs(right - left) < 1
         g.locator("#compareServices summary").click()
         g.locator("#diffOnly").check()
         expect(g.locator(".bf-scroll")).not_to_contain_text("Услуги")

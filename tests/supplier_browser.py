@@ -135,6 +135,8 @@ def run():
                 traveler.context.set_offline(False)
             for _ in range(2):
                 traveler.goto(callback)
+                # The return callback rechecks payment and redraws the links.
+                expect(traveler.locator("#main")).to_have_attribute("aria-busy", "false")
                 expect(traveler.locator(".order .pill")).to_contain_text("Оплачено")
                 with traveler.expect_download() as file:
                     traveler.locator('[href$="/file/voucher"]').tap()
