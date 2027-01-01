@@ -5,10 +5,11 @@ import json
 import os
 import time
 from datetime import date
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from storage import DEMO, db
 
@@ -29,13 +30,43 @@ class Rate(Exact):
 
 class Point(Exact):
     label: str = Field(min_length=1, max_length=90)
-    lat: float = Field(ge=-90, le=90)
-    lon: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90, strict=True)
+    lon: float = Field(ge=-180, le=180, strict=True)
+
+
+def distinct_dates(rates):
+    # Exact strips whitespace from dictionary keys during validation.
+    if isinstance(rates, dict):
+        originals = {}
+        for raw in rates:
+            if isinstance(raw, str):
+                day = raw.strip()
+                if day in originals:
+                    raise ValueError(f"Повтор даты {originals[day]!r} и {raw!r}")
+                originals[day] = raw
+    return rates
+
+
+class Surcharges(Exact):
+    version: int = Field(strict=True, gt=0)
+    amounts: dict[str, Annotated[int, Field(strict=True, ge=0, le=10000000)]] = Field(
+        max_length=150
+    )
+
+    _distinct = field_validator("amounts", mode="before")(distinct_dates)
 
 
 class Offer(Exact):
+    country: str | None = Field(default=None, min_length=2, max_length=60)
+    unit: Literal["person", "room", "night"] = "person"
+    nights: int | None = Field(default=None, strict=True, ge=1, le=90)
+    occupancy: int | None = Field(default=None, strict=True, ge=1, le=12)
+    package_version: int | None = Field(default=None, strict=True, gt=0)
+    mandatory: Surcharges | None = None
     key: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,96}$")
     rates: dict[str, Rate] = Field(max_length=150)
+
+    _distinct = field_validator("rates", mode="before")(distinct_dates)
 
     @field_validator("rates")
     @classmethod
@@ -43,6 +74,55 @@ class Offer(Exact):
         if any(date.fromisoformat(d).isoformat() != d for d in rates):
             raise ValueError("Invalid departure")
         return rates
+
+    @model_validator(mode="after")
+    def complete_package(self):
+        if self.unit == "night" and not self.nights:
+            raise ValueError("Укажите число ночей для суточной ставки.")
+        if self.unit == "room" and not self.occupancy:
+            raise ValueError("Укажите размещение для ставки за номер.")
+        if self.mandatory or self.package_version:
+            if (
+                not self.mandatory
+                or self.mandatory.version != self.package_version
+                or self.mandatory.amounts.keys() != self.rates.keys()
+            ):
+                raise ValueError(
+                    "Нужны обязательные доплаты той же версии за все даты."
+                )
+        for day, rate in self.rates.items():
+            self.person_price(day, rate.price)
+        return self
+
+    def person_price(self, day, base):
+        if self.unit == "night":
+            base *= self.nights
+        elif self.unit == "room":
+            if base % self.occupancy:
+                raise ValueError(
+                    "Цена за номер не делится на число гостей в целых рублях."
+                )
+            base //= self.occupancy
+        total = base + (self.mandatory.amounts[day] if self.mandatory else 0)
+        if total > 10000000:
+            raise ValueError("Итог за человека превышает допустимый предел.")
+        return total
+
+    def for_tour(self, t):
+        if self.country and self.country.casefold() != t["country"].casefold():
+            raise ValueError("Страна изменилась. Требуется повторная привязка тура.")
+        if self.nights and self.nights != t["nights"]:
+            raise ValueError("Число ночей не совпадает с программой тура.")
+        return self.model_copy(
+            update={
+                "rates": {
+                    day: Rate(
+                        price=self.person_price(day, rate.price), capacity=rate.capacity
+                    )
+                    for day, rate in self.rates.items()
+                }
+            }
+        )
 
 
 class Feed(Exact):
@@ -118,8 +198,8 @@ def suspicious(t, stamp, offer):
     if not t["synced_at"] or not 0 < stamp - t["synced_at"] <= 3600:
         return []
     previous = json.loads(t["rates"])
-    return [day for day, rate in offer.rates.items() if day in previous
-            and rate.price * 10 <= previous[day]["price"]]
+    return sorted(day for day, rate in offer.rates.items() if day in previous
+            and rate.price * 10 <= previous[day]["price"])
 
 
 def apply_feed(feed, revision=None, *, approve=False):
@@ -140,6 +220,7 @@ def apply_feed(feed, revision=None, *, approve=False):
             if key not in bound:
                 continue
             t = bound[key]
+            e = e.for_tour(t)
             rates = {d: r.model_dump() for d, r in e.rates.items()}
             if conflicting_rate(t, feed.generated_at, e):
                 raise ValueError(
@@ -161,6 +242,7 @@ def apply_feed(feed, revision=None, *, approve=False):
                     t["id"],
                 ),
             )
+            c.execute("INSERT OR IGNORE INTO feed_arrival(tour,source,stamp,received) VALUES(?,?,?,?)",(t["id"],key,feed.generated_at,now))
             changed += int(dirty)
             c.execute("DELETE FROM price_observations WHERE tour_id=?", (t["id"],))
         # Omission is not the same as an explicitly empty allotment.

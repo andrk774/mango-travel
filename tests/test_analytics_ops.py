@@ -345,3 +345,35 @@ class Checks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FeedPackets(unittest.TestCase):
+    setUp=api.TestTravel.setUp
+    login=api.TestTravel.login
+
+    def test_atomic_packages_and_sanitized_diagnostics(self):
+        import supply
+        endpoint="/api/admin/feed"
+        with storage.db(True) as c:
+            c.execute("UPDATE tours SET supplier='Demo',feed_key='X' WHERE id=1")
+        dates=["2029-07-02","2029-07-01"]
+        rates={d:{"price":15000,"capacity":1} for d in dates}
+        item=dict(key="X",rates=rates,package_version=8,mandatory={"version":8,"amounts":dict.fromkeys(dates,55)})
+        feed=dict(offers=[item],currency="RUB",generated_at=int(time.time()))
+        self.manager.post(endpoint,json=feed).raise_for_status()
+        item["package_version"]=9
+        feed["generated_at"]+=1
+        rates[dates[0]]["price"]=21000
+        self.assertEqual(self.manager.post(endpoint,json=feed).status_code,422)
+        with storage.db() as c:
+            self.assertEqual(supply.rate(supply.feed_catalog(c)["X"],dates[0])["price"],15055)
+        item["mandatory"]["version"]=9
+        rates[dates[1]]["price"]=24000
+        changes=self.manager.post(endpoint+"/preview",json=feed).json()["changes"]
+        self.assertEqual([r["day"] for r in changes],sorted(dates))
+        rates[dates[0]]={"price":21000,"seats":2}
+        fault=self.manager.post(endpoint+"/preview",json=feed).json()["faults"][0]
+        self.assertIn("capacity",fault["reason"])
+        self.assertIn("seats",fault["reason"])
+        self.assertNotIn("21000",str(fault["example"]))
+        with self.assertRaises(ValueError):
+            supply.Offer.model_validate(fault["example"])

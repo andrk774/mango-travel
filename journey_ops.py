@@ -22,6 +22,8 @@ import storage
 import supply
 import travel_service
 import journey_share
+import guide_slots
+import agency_versions
 
 SCHEMA = (
     """
@@ -41,6 +43,8 @@ CREATE TABLE IF NOT EXISTS journey_batches(
  splits TEXT NOT NULL, stamp INTEGER NOT NULL);
 """
     + journey_share.SCHEMA
+    + guide_slots.SCHEMA
+    + agency_versions.SCHEMA
 )
 
 Rub = Annotated[int, Field(strict=True, ge=0, le=500_000_000)]
@@ -1307,6 +1311,8 @@ def view(c, o, actor):
 
 
 def register(app, staff_only, session, owner, limit):
+    guide_slots.register(app, staff_only)
+    agency_versions.register(app, staff_only)
     journey_share.register(app, staff_only, session, owner, booking, staff_metrics)
 
     @app.get("/api/journey")

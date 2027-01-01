@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 import analytics_ops
 import groups as group_travel
+import room_swap
 import assistant_checks
 import compare
 import documents
@@ -38,6 +39,7 @@ import mini
 import seo
 import supplier_safety
 import supply
+import feed_history
 import tour_ops
 import travel_metrics
 import travel_service
@@ -229,6 +231,7 @@ def tours(c, all_rows=False):
     ):
         t = dict(row)
         if not all_rows:
+            feed_history.public_prices(c,t,now())
             t["cityDays"] = cities.get(t["id"], {})
         if t["image"] in restricted:
             t["image"] = travel_service.PLACEHOLDER
@@ -573,6 +576,10 @@ def edit(tour_id: int, d: Tour, request: Request):
                 "Есть открытые заявки. Нельзя менять поставщика или код прайса.",
                 409,
             )
+        if source_changed:
+            c.execute("DELETE FROM rate_override WHERE tour=?", (tour_id,))
+        if d.feed_key and not source_changed and old["country"].casefold()!=d.country.casefold():
+            fail("Чтобы сменить страну, сначала снимите привязку к прайсу.",409)
         if d.feed_key and not source_changed:
             if (
                 json.loads(old["dates"]) != dates
@@ -689,6 +696,7 @@ def compare_events(
 def checked_trip(c, d):
     t = get(c, "SELECT * FROM tours WHERE id=? AND active=1", d.tour_id)
     supplier_safety.require_passport(c, t["supplier"])
+    feed_history.public_prices(c,t,now())
     if d.version != t["version"]:
         fail("Условия тура изменились. Обновите страницу.", 409)
     start = d.start.isoformat()
@@ -891,6 +899,7 @@ def admin(request: Request):
 
 
 class Change(Payload):
+    outcome: Literal["", "Цена", "Сроки", "Маршрут", "Нет ответа", "Другое"] = ""
     cancellation: journey_ops.Consent | None = None
     version: int
     state: str
@@ -944,6 +953,11 @@ def change(code: str, d: Change, request: Request):
         if o["state"] in ("confirmed", "completed") and o["reference"] != reference:
             fail("Нельзя изменить номер подтверждённой брони.", 409)
         if d.state != o["state"]:
+            if employee and o["state"] in ("new", "contact") and d.state == "cancelled":
+                c.execute(
+                    "INSERT INTO selection_outcomes(code,reason) VALUES(?,?)",
+                    (code, d.outcome or "Без причины"),
+                )
             trip_options.transition(c, o, d.state, s["user_id"])
             if d.state not in STATES[o["state"]]:
                 fail("Недопустимый переход.")
@@ -975,6 +989,7 @@ def change(code: str, d: Change, request: Request):
                 or supply.stale(t, now())
             ):
                 fail("Заезд недоступен или устарел.", 409)
+            feed_history.public_prices(c,t,now())
             rate = supply.rate(t, o["start"])
             if rate["price"] * o["people"] != o["total"]:
                 fail(
@@ -1560,9 +1575,11 @@ travel_service.register(app, staff_only, session, owner)
 rental.register(app, staff_only, session, owner)
 waitlist.register(app,session,get,limit)
 trip_dialog.register(app,session,owner,limit)
+feed_history.register(app,staff_only,get)
 editorial.register(app,staff_only,session,get,limit)
 journey_ops.register(app, staff_only, session, owner, limit)
 trip_chat.register(app, session, staff_only)
 requotes.register(app,staff_only,session,owner,get,now)
 briefing.register(app, staff_only, session, owner, limit)
 group_travel.register(app, db, session, limit)
+room_swap.register(app, db, staff_only, session, owner)

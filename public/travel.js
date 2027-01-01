@@ -362,7 +362,7 @@ function controlRoom() {
       return `<div class="mt-job"><div><b>${name[n]}</b><small>${item?.running ? "Выполняется" : item?.error ? esc(item.error) : item?.last_ok ? "Успешно · " + stamp(item.last_ok) : "Первый запуск ожидается"}</small></div><button class="soft" data-a="runJob" data-id="${n}" ${item?.running ? "disabled" : ""}>Запустить</button></div>`;
     })
     .join("");
-  $("#desk").innerHTML = `<div class="mt-ops">
+  $("#desk").innerHTML = `${TripDesk.panel(true)}<div class="mt-ops">
  <section class="box"><h2>Прайс поставщика</h2>
  <p>Свяжите тур с кодом в редакторе. Загружайте полный список дат для каждого указанного кода. Пропущенные даты закроются для новых заявок.</p>
  <form id="feed-import"><label>Прайс JSON · до 4 МБ<input type="file" required accept="application/json,.json" id="feed-file"></label>
@@ -374,6 +374,7 @@ function controlRoom() {
  ${jobs.failed.map((r) => `<div class="mt-job">${r.code} · ${r.channel} <button class="soft" data-a="retry" data-id="${r.id}">Повторить</button></div>`).join("")}</section>
  <section class="box"><h2>Поиск САМО-тур</h2>${desk.samo ? samoSearch() : "<p>Доступно по договору с оператором. Для поиска настройте SAMO_API_URL и SAMO_TOKEN в рабочем режиме.</p>"}</section>
  </div>`;
+  TripDesk.bind(true);
   submit("#feed-import", async () => {
     const f = $("#feed-file").files[0];
     if (f.size > 4000000) throw Error("Файл больше 4 МБ.");

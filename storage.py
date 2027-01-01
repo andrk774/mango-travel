@@ -69,6 +69,7 @@ def db(write=False):
 
 
 def setup():
+    from room_swap import SCHEMA as ROOM_SCHEMA
     from trip_chat import SCHEMA as CHAT_SCHEMA
     from requotes import SCHEMA as PRICE_SCHEMA
     from briefing import SCHEMA as BRIEF_SCHEMA
@@ -81,6 +82,7 @@ def setup():
     from rental import SCHEMA as RENTAL_SCHEMA
     from waitlist import SCHEMA as WAIT_SCHEMA
     from trip_dialog import SCHEMA as DIALOG_SCHEMA
+    from feed_history import SCHEMA as FEED_HISTORY
     from editorial import SCHEMA as EDITORIAL_SCHEMA
 
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -90,6 +92,7 @@ def setup():
         c.executescript(
             SCHEMA
             + COMPARE_SCHEMA
+            + ROOM_SCHEMA
             + OPS_SCHEMA
             + SUPPLIER_SCHEMA
             + CHAT_SCHEMA
@@ -101,6 +104,7 @@ def setup():
             + RENTAL_SCHEMA
             + WAIT_SCHEMA
             + DIALOG_SCHEMA
+            + FEED_HISTORY
             + EDITORIAL_SCHEMA
         )
         c.execute("BEGIN IMMEDIATE")

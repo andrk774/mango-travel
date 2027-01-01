@@ -537,7 +537,7 @@ function detail(t) {
      : "<p>Свободных мест нет.</p>"
  }
  ${data.demo ? "<small>Демонстрационный тур. Реальные брони не оформляются.</small>" : ""}</aside>
- <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}${routeAccess(t)}${data.role?`<a class="soft" href="/account?section=brief&trip=${t.id}-${esc(t.dates.find(d=>d===params.get("start"))||t.dates[0])}">Сведения о заезде и подписка</a>`:""}${Family.panel(t)}${Itinerary.panel()}
+ <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}${routeAccess(t)}${data.role?`<a class="soft" href="/account?section=brief&trip=${t.id}-${esc(t.dates.find(d=>d===params.get("start"))||t.dates[0])}">Сведения о заезде и подписка</a>`:""}${Family.panel(t)}${Itinerary.panel()}${TripDesk.panel()}
  <details id="route-checks" class="mt-planner"><summary>Проверить планы на поездку</summary>
  <p>Учебные примеры. Замените значения данными из своих документов. Расчёты остаются в этой вкладке. Они не подтверждают бронирование и не заменяют правила перевозчика.</p>
  <label>Тема<select></select></label><form autocomplete="off"><div class="mt-window"></div>
@@ -547,12 +547,14 @@ function detail(t) {
  <p>Пример участка в массиве JSON. При запрете укажите closed со значением true и отдельный массив detour с точками согласованного объезда.</p>
  <code style="overflow-wrap:anywhere">[{"day":1,"closed":false,"points":[{"lat":55.75,"lon":37.62},{"lat":55.76,"lon":37.61}]}]</code>
  <label>JSON до 1 МБ<input type="file" id="bike-track" accept=".json,application/json"></label><div aria-live="polite"></div></details>
- <h2>В стоимость входит</h2>${bullets(t.includes)}
+ ${data.role==="staff"?'<details id="tourTranslation"></details>':""}<h2>В стоимость входит</h2>${bullets(t.includes)}
  <p>Дорога до места встречи и обратно, визы и личные расходы оплачиваются отдельно, если в описании не указано иное.</p></section></div>`);
   bindWidths();
   Itinerary.bind();
+  TripDesk.bind();
   RouteChecks.bind(t);
   TourEditor.report(t);
+  if(data.role==="staff")TourLanguages.bind(t);
   if(data.role==="client" && !t.supplier && Object.keys(t.slots).length) waitForTour(t);
   Family.update(t,"");
   if (window.L) initRoute(t);
@@ -758,6 +760,7 @@ async function account() {
     wrap(`<div class="row title"><h1>Мои заявки</h1><div class="buttons">${data.role === "staff" ? link("/admin", "Панель сотрудника", "soft") : ""}${data.role ? '<button data-a="logout" class="text">Выйти</button>' : '<button data-a="login" class="soft">Войти</button>'}</div></div>
  <p>${data.role ? esc(data.email) : "Показаны гостевые заявки этого браузера. Чтобы отслеживать их на других устройствах, войдите или зарегистрируйтесь здесь."}</p>
  ${data.role || guestBilling ? tripNavigation("/account") : ""}
+ ${orders.some(o=>o.state==="confirmed")?window.roomSwap.entry(false):""}
  ${orders.length ? orders.map(orderHTML).join("") : noResult("Luggage", "Заявок пока нет", "Найдите интересный маршрут в каталоге.", link("/catalog", "Каталог туров", "primary"))}`);
   await tripGuideFromLink();
   const code = params.get("return");

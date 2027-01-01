@@ -178,7 +178,7 @@ async function inspectFeed(value) {
     ${r.remap.length?'<button type="button" class="soft" id="feed-remap">Пересчитать привязки</button>':""}
     ${r.changed?'<button type="button" class="soft" id="feed-export">Все отличия JSON</button>':""}
     ${r.alarms.length?`<p class="mt-late">Падение цены в десять раз за час. Проверьте все строки до подтверждения.</p><details><summary>Аномальные тарифы · ${r.alarms.length}</summary>${r.alarms.map(x=>"<p>"+esc(x.key)+" · "+esc(x.day)+"</p>").join("")}</details>`:""}
-    ${r.faults.map((f) => `<p class="mt-late">Строка ${f.row} — ${esc(f.reason)}</p>`).join("")}
+    ${r.faults.map((f) => `<p class="mt-late">Строка ${f.row} — ${esc(f.reason)}</p>${f.example?"<code>"+esc(JSON.stringify(f.example))+"</code>":""}`).join("")}
     ${r.missing.length ? '<p class="mt-late">Пропущены ранее загруженные направления — ' + r.missing.map(esc).join(", ") + ". До истечения срока останутся прежние цены.</p>" : ""}
     ${r.changes
       .map(

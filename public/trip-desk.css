@@ -1,0 +1,37 @@
+.trip-desk { min-width:0; overflow-wrap:anywhere; }
+.trip-desk .sheet-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:12px;align-items:end;margin-bottom:14px}
+.trip-desk fieldset {min-width:0;border:1px solid #bfcacc;border-radius:14px;padding:14px;margin:16px 0}
+.trip-desk legend {font-weight:650;padding:0 5px}
+.trip-desk .sheet-grid+.sheet-grid {border-top:1px solid #bdc8c8;padding-top:14px}
+.trip-desk label {display:block;margin:0;min-width:0}
+.trip-desk label input:not([type=checkbox]),.trip-desk label select {display:block;margin-top:6px;width:100%;min-width:0}
+.trip-desk label.check {display:flex;gap:8px;align-items:center}
+.trip-desk button.soft {margin:8px 0;min-height:38px}
+.trip-desk .sheet-output p {padding:10px;margin:5px 0;border-left:3px solid #18716d;background:#eef7f6}
+.trip-desk.night-desk,.trip-desk.night-desk * {color:#ee9a8e!important;background:#1e0706!important;border-color:#9e483e!important;color-scheme:dark}
+.trip-print {display:none}
+@media print {
+  body:has(.trip-print)>:not(.trip-print) {display:none!important}
+  .trip-print {display:block;columns:2;column-gap:2cm;font-size:12pt;color:black}
+  .trip-print p {break-inside:avoid}
+}
+.trip-desk .floor-plan {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,130px),1fr));
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.trip-desk .floor-room {
+  display: grid;
+  gap: 3px;
+  align-content: start;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid #95ada9;
+}
+.trip-desk .floor-duty {
+  border: 2px solid #155e5a;
+  background: #e7f6ef;
+  color: #123f3c;
+}

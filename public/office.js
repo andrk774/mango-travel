@@ -52,6 +52,8 @@ async function office() {
     wrap(`<div class="row title"><h1>Управление турами</h1><button class="soft" data-a="logout">${ic("LogOut", 17)} Выйти</button></div>
  ${desk.returning?.length?`<section class="mt-note"><h2>Возврат номеров в ближайшие сутки</h2>${desk.returning.map(v=>`<p><a href="/admin?section=brief&trip=${v.id}-${v.day}">${esc(v.title)} · ${v.day}</a> · договор ${esc(v.contract)} · ${v.rooms} номеров по данным от ${esc(v.checked)} · возврат ${esc(new Date(v.release).toLocaleString("ru-RU"))}</p>`).join("")}</section>`:""}
  ${tripNavigation("/admin")}
+ <details id="feedRecord" class="mt-planner"></details>
+ ${window.roomSwap.entry(true)}
  <div class="filters admin-tabs">${Object.entries(adminTabs)
    .map(
      ([key, [i, label]]) =>
@@ -59,6 +61,7 @@ async function office() {
    )
    .join("")}${iconButton("reload", "RotateCcw", "Обновить")}</div>
  <div id="desk"></div>`);
+  feedRecords($("#feedRecord"),desk.tours);
   if (tab === "ops") return controlRoom();
   if (tab === "stats") return statistics();
   if (tab === "metrics") return travelMetrics();
@@ -202,6 +205,7 @@ async function openOrder(o) {
     `<div class="summary"><h3>${esc(o.title)}</h3><p>${dateLabel(o.start, true)} · ${people(o.people)} · ${money(o.total)}</p>${badge(o)}</div>
  <p><b>${esc(o.name)}</b> · <a class="text" href="tel:${esc(o.phone.replace(/[^+\d]/g, ""))}">${esc(o.phone)}</a><br>${esc(o.email)}<br>${esc(o.message)}</p>
  <form id="process">${field("Статус", '<select name="state">' + [o.state, ...stages[o.state]].map((s) => option(s, statusNames[s], o.state)).join("") + "</select>")}
+ ${["new","contact"].includes(o.state) ? field("Причина отмены подбора (необязательно)", '<select name="outcome">' + ["","Цена","Сроки","Маршрут","Нет ответа","Другое"].map(r=>option(r,r||"Без причины","")).join("") + "</select>") : ""}
  ${extraCRM(o)}${field("Заметка для сотрудников", `<textarea name="memo" maxlength="3000">${esc(o.memo)}</textarea>`)}
  ${errorBlock}<button class="primary full" type="submit">Сохранить</button></form>
  <div class="buttons space">${chatEntry(o,true)}<button class="text" data-a="document" data-id="${o.code}">Заявка и маршрут</button>

@@ -133,6 +133,38 @@ def margin(c, d):
     )
 
 
+def rejected_example(error):
+    """Reproduce the first validation rule using only synthetic fields."""
+    fault=error.errors()[0]
+    group,*rest=(*fault["loc"],None)
+    value={"price":1,"capacity":1}
+    demo={"key":"demo","rates":{"2030-01-01":value}}
+    if group=="rates":
+        field=rest[1] if len(rest)>1 else None
+        if field in ("price","capacity"):
+            if fault["type"]=="missing":value.pop(field)
+            else:value[field]={"int_type":"x","less_than_equal":10000001}.get(fault["type"],-1)
+        elif fault["type"]=="missing":demo.pop("rates")
+        elif len(rest)>1:demo["rates"]={"2030-01-01":None}
+        elif fault["type"]=="dict_type":demo["rates"]=[]
+        else:demo["rates"]={"2030-02-30":value}
+    elif group=="key":demo["key"]=""
+    elif group=="unit":demo["unit"]="unknown"
+    elif group in ("nights","occupancy","package_version"):demo[group]=0
+    elif group=="country":demo["country"]=""
+    elif group=="mandatory":demo["mandatory"]={"amounts":{}}
+    elif fault["type"]=="extra_forbidden":demo["unknown_field"]=1
+    elif "делится" in fault["msg"]:demo.update(unit="room",occupancy=2)
+    elif "размещение" in fault["msg"]:demo["unit"]="room"
+    elif "ночей" in fault["msg"]:demo["unit"]="night"
+    elif "предел" in fault["msg"]:
+        demo.update(unit="night",nights=90)
+        value["price"]=1000000
+    elif "доплаты" in fault["msg"]:demo["package_version"]=1
+    else:return {"rates":{}}
+    return demo
+
+
 def feed_preview(c, body, full=False):
     """A row is a supplier/product key. Never partially apply a bad snapshot."""
     raw = body.get("offers")
@@ -150,11 +182,40 @@ def feed_preview(c, body, full=False):
     fresh = now - supply.TTL < header.generated_at <= now + 60
     bound = supply.feed_catalog(c)
     parsed = []
+    details={}
+    samples={}
     for item in raw:
         try:
             parsed.append(supply.Offer.model_validate(item))
-        except ValidationError:
+        except ValidationError as error:
+            index=len(parsed)+1
             parsed.append(None)
+            details[index]="Проверьте код, даты, цены и количество мест"
+            samples[index]=rejected_example(error)
+            rates=item.get("rates") if isinstance(item,dict) else None
+            for fault in error.errors():
+                message=fault["msg"].removeprefix("Value error, ")
+                if fault["type"]=="value_error":
+                    details[index]=message[:240]
+                    break
+            if isinstance(rates,dict):
+                for key,value in rates.items():
+                    if not isinstance(value,dict):
+                        continue
+                    missing={"price","capacity"}-value.keys()
+                    extra=value.keys()-{"price","capacity"}
+                    if missing or extra:
+                        # Never echo supplier values into an example.
+                        safe=sorted(k for k in extra if k.isidentifier() and len(k)<=40)
+                        details[index]="Нет полей "+(", ".join(sorted(missing)) or "—")+" · новые поля "+(", ".join(safe) or "—")
+                        example={k:1 for k in ["price","capacity"] if k in value}
+                        if extra:example["unknown_field"]=1
+                        samples[index]={"key":"demo","rates":{"2030-01-01":example}}
+                        break
+                    if isinstance(key,str) and key.strip()!=key and key.strip() in rates:
+                        rates_sample={k:{"price":1,"capacity":1} for k in ("2030-01-01"," 2030-01-01 ")}
+                        samples[index]={"key":"demo","rates":rates_sample}
+                        break
     counts = Counter(x.key for x in parsed if x)
     bad = unknown = matched = changed = 0
     faults = []
@@ -164,7 +225,7 @@ def feed_preview(c, body, full=False):
     for i, x in enumerate(parsed, 1):
         issue = ""
         if not x:
-            issue = "Проверьте код, даты, цены и количество мест"
+            issue = details[i]
         elif counts[x.key] > 1:
             issue = "Повтор кода"
         elif not fresh:
@@ -176,10 +237,14 @@ def feed_preview(c, body, full=False):
             continue
         else:
             t = bound[x.key]
-            if supply.conflicting_rate(t, header.generated_at, x):
+            try:
+                x=x.for_tour(t)
+            except ValueError as exc:
+                issue=str(exc)
+            if not issue and supply.conflicting_rate(t, header.generated_at, x):
                 issue = "В каталоге другая или более свежая версия"
         if issue:
-            faults.append(dict(row=i, reason=issue))
+            faults.append(dict(row=i, reason=issue,example=samples.get(i)))
             bad += 1
             continue
         matched += 1
@@ -190,17 +255,14 @@ def feed_preview(c, body, full=False):
         for day in sorted(old.keys() | new.keys()):
             if old.get(day) != new.get(day):
                 changed += 1
-                if full or len(changes) < 250:
-                    changes.append(
-                        dict(
-                            key=x.key, day=day, before=old.get(day), after=new.get(day)
-                        )
-                    )
+                changes.append(dict(key=x.key, day=day, before=old.get(day), after=new.get(day)))
     missing = sorted(
         t["title"]
         for key, t in bound.items()
         if not header.partial and key not in counts and t["active"] and t["synced_at"]
     )
+    changes.sort(key=lambda r:(r["day"],r["key"]))
+    alarms.sort(key=lambda r:(r["day"],r["key"]))
     ok = matched > 0 and not bad
     return dict(
         bad=bad,
@@ -208,7 +270,7 @@ def feed_preview(c, body, full=False):
         matched=matched,
         changed=changed,
         faults=faults,
-        changes=changes,
+        changes=changes if full else changes[:250],
         partial=header.partial,
         alarms=alarms,
         remap=remap,

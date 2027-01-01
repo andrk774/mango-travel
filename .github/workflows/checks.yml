@@ -34,6 +34,13 @@ jobs:
           python -m unittest discover -s tests -p test_trip_chat.py
           node tests/planner.cjs
           node tests/route_checks.cjs
+          node tests/translation.cjs
+          node tests/trip-desk.cjs
+          node tests/trip-office.cjs
+          PYTHONPATH=tests python -m unittest test_guide_slots test_agency_versions test_feed_validation test_feed_records test_room_swap
+          python tests/trip_desk_browser.py
+          python tests/agency_versions_browser.py
+          python tests/room_swap_browser.py
           python tests/test_match_rental.py
           python tests/operations.py
           python tests/payments.py
