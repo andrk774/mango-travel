@@ -72,6 +72,14 @@ def pdf(o, kind):
             ",", " "
         ).replace("\\n", "\n")
     )
+    if kind=="voucher" and o.get("logistics"):
+        info=o["logistics"]
+        add("Номер · "+("подтверждён" if info["room"] else "не подтверждён"))
+        add("Парковка · "+("подтверждена" if info["parking"] else "не подтверждена"))
+        if info["pickup"]:
+            add("Личное место посадки · "+info["pickup"])
+        if info["port"]:
+            add("Порт · "+info["port"]+" · "+("встреча подтверждена" if info["dock_ready"] else "нужно согласовать встречу"))
     add("Заказчик — " + o["name"])
     add("Продавец — " + (o["seller"] or "_________________") + "   " + o["support"])
     if o["supplier"]:

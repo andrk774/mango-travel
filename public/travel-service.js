@@ -83,6 +83,61 @@
   const consent = (text) =>
     `<label><input type="checkbox" name="approve" required> ${esc(text)}</label>`;
 
+  async function gearView(root, order, staff) {
+    const panel = root.querySelector("#gear-list");
+    if (!panel) return;
+    const path = "trip/" + encodeURIComponent(order.code) + "/gear";
+    const state = await api(path);
+    const inputNumber = (title, name, value, min=50, max=240) =>
+      control(title, name, "number", 'min="'+min+'" max="'+max+'" value="'+value+'"');
+    const time = (n) => new Date(n*1000).toISOString().slice(0,16);
+    const height = () => inputNumber("Рост, см","height",170);
+    const slot = (item) => post("gear", hidden("gear",item.gear) +
+      (item.id ? hidden("extend",item.id)+hidden("starts",time(item.starts)) :
+      control("Начало в UTC", "starts", "datetime-local", 'value="'+order.start+'T10:00"')) +
+      control("Возврат в UTC", "ends", "datetime-local", 'value="'+(item.id ? time(item.ends) : order.start+'T12:00')+'"') +
+      height(), item.id?"Продлить":"Забронировать");
+    const register = staff ? post("new-kit", hidden("tour",state.tour) +
+      control("Название и номер комплекта","name","text","maxlength=60") +
+      control("Пункт выдачи","pickup","text",'value="Основной пункт" maxlength="60"')+
+      control("Пункт возврата","dropoff","text",'value="Основной пункт" maxlength="60"')+
+      inputNumber("Доплата за возврат в другом пункте, ₽","fee",0,0,100000)+
+      control("Предметы через запятую","parts","text","maxlength=720") +
+      inputNumber("От, см","minimum",150)+inputNumber("До, см","maximum",180)+
+      inputNumber("Осмотр и сушка, минут","dry",60,0,1440),"Добавить комплект") : "";
+    panel.innerHTML = state.kits.map(k => {
+      const view = staff ? post("check-kit",hidden("item",k.id)+hidden("damaged",k.damaged?"no":"yes"),
+        k.damaged?"Осмотр завершён · вернуть в прокат":"Отметить повреждение") :
+        (k.damaged ? "" : slot({gear:k.id}));
+      const booked = state.rentals.filter(r => r.gear===k.id).map(r => {
+        const parts = k.parts.map(part => '<label><input type="checkbox" required name="part" value="'+esc(part)+'"> '+esc(part)+'</label>').join("");
+        const marks = k.parts.map(part=>'<label><input type="checkbox" name="mark" value="'+esc(part)+'"> Замечание · '+esc(part)+'</label>').join("");
+        return '<p>Бронь № '+r.id+' · '+time(r.starts)+' — '+time(r.ends)+' UTC</p>'+
+          (r.issued ? '<p>Состояние при выдаче · '+esc(r.issued)+' · '+r.marks.map(esc).join(', ')+'</p>' : "")+
+          (r.returned ? "<p>При возврате · "+esc(r.returned)+"</p>" :
+           r.issued && staff ? post("gear/"+r.id+"/return",control("При возврате","condition","text","maxlength=60"),"Принять обратно"):
+           k.damaged ? '<p>Обратитесь к сотруднику для замены.</p>' :
+           !staff ? slot(r) : post("gear/"+r.id+"/issue",parts+marks+
+           control("Состояние при выдаче","condition","text","maxlength=200"),"Подтвердить комплектность"));
+      }).join("");
+      return '<details><summary>'+esc(k.name)+' · '+k.minimum+'–'+k.maximum+' см'+
+        (k.damaged?' · повреждён':'')+'</summary><p>'+esc(k.parts.join(" · "))+
+        ' · перерыв '+k.dry+' мин.</p><p>'+esc(k.pickup)+' → '+esc(k.dropoff)+' · доплата '+k.fee+' ₽</p>'+booked+view+'</details>';
+    }).join("") + register || "Для поездки пока нет комплектов.";
+    if(!staff && state.kits.length){
+      const label=document.createElement("label");
+      const input=document.createElement("input");
+      label.textContent="Примерка по росту, см · время проверяется при бронировании";
+      input.type="number";input.min=50;input.max=240;
+      label.append(input);
+      panel.prepend(label);
+      input.oninput=()=>panel.querySelectorAll("details").forEach((d,i)=>{
+        const k=state.kits[i];
+        d.hidden=!!input.value && !state.rentals.some(r=>r.gear===k.id) && (k.damaged||+input.value<k.minimum||+input.value>k.maximum);
+        if(input.value && input.validity.valid)d.querySelectorAll("[name=height]").forEach(n=>n.value=input.value);
+      });
+    }
+  }
   function reserveCard(o, staff, active) {
     const held = o.hold;
     if (!held && !o.can_reserve) return "";
@@ -360,8 +415,15 @@
          }
          <div class="hub-grid">${o ? accounting(o, staff, active) + reserveCard(o, staff, active) +
            (o.pause ? pauseCard(o.pause) + offlineCard(o) : "") + flight(o, staff, active) +
-           (active ? service(o, staff) : "") : ""}
+           (active ? service(o, staff) + card("Диалог по брони "+o.code, '<div id="trip-dialog">Загрузка…</div>') + card("Прокат снаряжения", '<div id="gear-list">Загрузка…</div>') : "") : ""}
          ${tools(v, staff)}</div>`;
+      if (active) {
+        const messages = root.querySelector("#trip-dialog");
+        TripDialog.load(messages,o.dialog_id).catch(err=>messages.textContent=err.message);
+      }
+      if (active) gearView(root, o, staff).catch(e => {
+        if (version === revision) root.querySelector("#gear-list").textContent = e.message;
+      });
       const select = root.querySelector("#service-code");
       if (select) {
         select.value = current;
@@ -387,6 +449,22 @@
       const params = new FormData(form);
       let value = Object.fromEntries(params);
       try {
+        if (action === "new-kit" || action === "check-kit") {
+          if (action === "new-kit") {
+            for (const k of ["tour","minimum","maximum","dry","fee"]) value[k] = Number(value[k]);
+            value.parts = value.parts.split(",").map(s => s.trim());
+            await api("gear",value);
+          } else {
+            await api("gear/"+Number(value.item)+"/inspection",{damaged:value.damaged==="yes"});
+          }
+          await refresh("Состояние комплекта сохранено");
+          return;
+        }
+        if (action === "gear") {
+          for (const k of ["gear","height","extend"]) if (k in value) value[k]=Number(value[k]);
+          for (const k of ["starts","ends"]) value[k]=Date.parse(value[k]+"Z")/1000;
+        }
+        if (action.startsWith("gear/")&&action.endsWith("/issue")) value={marks:params.getAll("mark"),parts:params.getAll("part"),condition:value.condition};
         if (action === "offline") {
           form.reset();
           const checked = await tripVault.save(data.vault, current, value.phrase);
@@ -412,6 +490,7 @@
                   r.reference + " · " + r.initial + " · " + people(r.people),
               )
               .join(" / ") || "Нет участников.";
+          TripDialog.guide(output,list);
           return;
         }
         if (action.startsWith("flight/"))

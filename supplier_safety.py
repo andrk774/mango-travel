@@ -19,6 +19,19 @@ import travel_service
 from storage import DEMO, db
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS supplier_trial(
+ partner TEXT PRIMARY KEY REFERENCES supplier_passports, ceiling INTEGER NOT NULL,actor INTEGER NOT NULL REFERENCES accounts);
+CREATE TABLE IF NOT EXISTS supplier_tasks(
+ id INTEGER PRIMARY KEY,partner TEXT NOT NULL REFERENCES supplier_passports,title TEXT NOT NULL,due TEXT NOT NULL,
+ done INTEGER, UNIQUE(partner,title,due));
+CREATE TABLE IF NOT EXISTS supplier_ping(
+ partner TEXT PRIMARY KEY REFERENCES supplier_passports, contact TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_transition(
+ partner TEXT PRIMARY KEY REFERENCES supplier_passports, prior TEXT NOT NULL REFERENCES supplier_passports, start TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS supplier_events(
+ partner TEXT REFERENCES supplier_passports, service TEXT NOT NULL, departure TEXT NOT NULL,
+ kind TEXT NOT NULL, minutes INTEGER NOT NULL, recorded_by INTEGER NOT NULL REFERENCES accounts,
+ PRIMARY KEY(partner,service,departure));
 CREATE TABLE IF NOT EXISTS supplier_passports(
  partner TEXT PRIMARY KEY, revision INTEGER NOT NULL,
  booking TEXT NOT NULL, cancellation TEXT NOT NULL, refund TEXT NOT NULL,
@@ -381,6 +394,71 @@ def dispatch(code, mode, request, staff_only):
         return fetch(c, "SELECT * FROM supplier_requests WHERE code=?", code)
 
 
+class Outcome(Exact):
+    supplier: str = Field(min_length=1,max_length=100)
+    service: str = Field(min_length=1,max_length=80)
+    departure: date = Field(strict=False)
+    kind: Literal["complete","supplier","customer"]
+    minutes: int = Field(ge=0,le=525600,strict=True)
+
+
+class Followup(Exact):
+    supplier:str=Field(min_length=1,max_length=120)
+    action:Literal["trial","ping","task","done","transfer"]
+    amount:int=Field(default=0,ge=0,le=1000000000)
+    title:str=Field(default="",max_length=120)
+    day:date|None=Field(default=None,strict=False)
+
+
+def check_trial(c,name):
+    if not name:
+        return
+    partner=key(name)
+    trial=c.execute("SELECT ceiling FROM supplier_trial WHERE partner=?",(partner,)).fetchone()
+    if trial and trial[0]:
+        used=sum(1 for r in c.execute("""SELECT supplier FROM orders WHERE supplier<>''
+                AND state IN ('new','contact','confirmed') AND date(start,'+'||nights||' days')>=date('now')""")
+            if key(r[0])==partner)
+        if used>=trial[0]:
+            conflict("Достигнут пробный лимит. Сотруднику требуется проверить исполнение договора.")
+
+
+def service_match(c,partner):
+    boundary=c.execute("SELECT prior,start FROM supplier_transition WHERE partner=?",(partner,)).fetchone()
+    if not boundary:
+        return None
+    old,first=boundary
+    cut=date.fromisoformat(first)
+    period=min(30,(date.today()-cut).days+1)
+    rows=c.execute("""SELECT * FROM supplier_events WHERE kind!='customer'
+        AND ((partner=? AND departure>=? AND departure<?) OR (partner=? AND departure>=? AND departure<?))
+        ORDER BY service,departure""",(old,(cut-timedelta(days=period)).isoformat(),first,partner,first,(cut+timedelta(days=period)).isoformat()))
+    groups={}
+    for r in rows:
+        groups.setdefault(r["service"],[[],[]])[int(r["partner"]==partner)].append({"date":r["departure"],"kind":r["kind"]})
+    def score(events):
+        return round(sum(e["kind"]=="complete" for e in events)*100/len(events),1)
+    return {"from":old,"start":first,"days":period,
+      "details":[{"service":service,"before":score(a),"after":score(b),"records":a+b} for service,(a,b) in groups.items() if a and b]}
+
+
+def quality(c,partner):
+    events=[dict(r) for r in c.execute(
+        "SELECT service,departure,kind,minutes FROM supplier_events WHERE partner=? ORDER BY departure DESC,service",
+        (partner,))]
+    delivered=sum(r["kind"]=="complete" for r in events)
+    missed=sum(r["kind"]=="supplier" for r in events)
+    times=sorted(r["minutes"] for r in events)
+    tasks=[dict(r) for r in c.execute("SELECT * FROM supplier_tasks WHERE partner=? ORDER BY due,id",(partner,))]
+    ping=c.execute("""SELECT at FROM supplier_ping p JOIN supplier_passports s USING(partner)
+        WHERE p.partner=? AND p.contact=s.contact""",(partner,)).fetchone()
+    trial=c.execute("SELECT ceiling FROM supplier_trial WHERE partner=?",(partner,)).fetchone()
+    return dict(events=events, delivered=delivered,missed=missed,
+                comparison=service_match(c,partner),trial=trial[0] if trial else 0,
+                tasks=tasks,open=sum(not r["done"] for r in tasks),contact_at=ping[0] if ping else None,
+                rating=round(delivered*100/(delivered+missed),1) if delivered else None,
+                p90=times[(len(times)*9-1)//10] if times else None)
+
 def office(c, actor):
     partners = {}
     for r in c.execute(
@@ -395,6 +473,7 @@ def office(c, actor):
         )["passport"] = dict(r)
     for partner, p in partners.items():
         p["reserved"] = reserved(c, partner)
+        p["quality"] = quality(c,partner)
         contract = c.execute(
             "SELECT * FROM supplier_contracts WHERE partner=? ORDER BY revision DESC LIMIT 1",
             (partner,),
@@ -471,6 +550,46 @@ def register(app, staff_only, session, owner):
         with db() as c:
             s = session(request, c)
             return shown(c, s, s["role"] == "staff")
+
+    @app.post("/api/admin/suppliers/outcome")
+    def outcome(request: Request,d:Outcome):
+        with db(True) as c:
+            who=staff_only(request,c)
+            partner=key(d.supplier)
+            if d.departure>date.today() or not c.execute("SELECT 1 FROM supplier_passports WHERE partner=?",(partner,)).fetchone():
+                conflict("Проверьте паспорт поставщика и дату оказания услуги.")
+            ident=(partner,key(d.service),d.departure.isoformat())
+            existing=c.execute("SELECT kind,minutes FROM supplier_events WHERE partner=? AND service=? AND departure=?",ident).fetchone()
+            if existing and tuple(existing)!=(d.kind,d.minutes):
+                conflict("Для этой услуги уже указан другой итог. Сверьте событие.")
+            if not existing:
+                c.execute("INSERT INTO supplier_events VALUES(?,?,?,?,?,?)",(*ident,d.kind,d.minutes,who))
+            return quality(c,partner)
+
+    @app.post("/api/admin/suppliers/follow-up")
+    def follow_up(d:Followup,request:Request):
+        with db(True) as c:
+            actor=staff_only(request,c)
+            partner=key(d.supplier)
+            passport=fetch(c,"SELECT * FROM supplier_passports WHERE partner=?",partner)
+            if d.action=="trial":
+                c.execute("INSERT OR REPLACE INTO supplier_trial VALUES(?,?,?)",(partner,d.amount,actor))
+            elif d.action=="ping":
+                c.execute("INSERT OR REPLACE INTO supplier_ping VALUES(?,?,?)",(partner,passport["contact"],now()))
+            elif d.action=="task":
+                if not d.title or not d.day:
+                    conflict("Укажите действие и срок.")
+                c.execute("INSERT OR IGNORE INTO supplier_tasks(partner,title,due) VALUES(?,?,?)",(partner,d.title,d.day.isoformat()))
+            elif d.action=="done":
+                if not c.execute("UPDATE supplier_tasks SET done=? WHERE id=? AND partner=? AND done IS NULL",(now(),d.amount,partner)).rowcount:
+                    conflict("Проверьте номер незакрытой задачи.")
+            elif d.action=="transfer":
+                prior=key(d.title)
+                if prior==partner or not d.day or d.day>date.today() or d.day.year<2000:
+                    conflict("Укажите предшественника и реальную дату передачи.")
+                fetch(c,"SELECT partner FROM supplier_passports WHERE partner=?",prior)
+                c.execute("INSERT OR REPLACE INTO supplier_transition VALUES(?,?,?)",(partner,prior,d.day.isoformat()))
+            return quality(c,partner)
 
     @app.post("/api/admin/suppliers/passport")
     def passport(d: Passport, request: Request):

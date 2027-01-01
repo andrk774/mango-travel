@@ -330,6 +330,7 @@ def service_state(c, o, staff):
         "code": code,
         "total": o["total"],
         "hold": held,
+        "dialog_id":o["id"],
         "can_reserve": bool(
             storage.DEMO
             and not staff
@@ -969,9 +970,10 @@ def _register_service(app, staff_only, session, owner):
                     "initial": r["name"].strip()[:1] + ".",
                     "people": r["people"],
                     "reference": r["code"][-4:],
+                    "dialog_id":r["id"],
                 }
                 for r in c.execute(
-                    "SELECT name,people,code FROM orders WHERE tour_id=? AND start=? AND state='confirmed' ORDER BY id",
+                    "SELECT id,name,people,code FROM orders WHERE tour_id=? AND start=? AND state='confirmed' ORDER BY id",
                     (tour, departure.isoformat()),
                 )
             ]

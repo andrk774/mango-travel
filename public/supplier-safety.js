@@ -30,12 +30,34 @@ window.renderSupplierSafety = async function renderSupplierSafety(root) {
   const panel = (title, body, expanded = false) =>
     `<details ${expanded ? "open" : ""}><summary>${esc(title)}</summary>${body}</details>`;
   const admin = "admin/suppliers/";
+  function followUp(p){
+    const q=p.quality, c=q.comparison;
+    const post=(action,body,label,fields={})=>form(admin+"follow-up",body,label,{supplier:p.supplier,action,...fields});
+    return panel("План проверки · осталось "+q.open,
+      "<p>Дежурный · "+esc(p.passport.contact)+" · "+(q.contact_at?stamp(q.contact_at):"Связь не проверялась")+"</p>"+
+      post("ping","","Связь состоялась")+
+      post("trial",number("Пробный лимит активных заявок · 0 снимает ограничение","amount",q.trial,0,10000),"Сохранить решение")+
+      q.tasks.map(t=>"<p>"+esc(t.due)+" · "+esc(t.title)+"</p>"+(t.done?"Закрыто · "+stamp(t.done):post("done","","Отметить выполнение",{amount:t.id}))).join("")+
+      post("task",text("Действие","title","","maxlength=120")+text("Проверить до","day","","type=date"),"Добавить задачу")+
+      post("transfer",text("Прежний поставщик","title","","maxlength=120")+text("Дата передачи","day","","type=date"),"Сравнить одинаковые услуги")+
+      (c?"<p>"+esc(c.from)+" → "+esc(p.supplier)+" · с "+esc(c.start)+" · по "+c.days+" дн.</p>"+
+      (c.details.map(d=>panel(d.service+" · "+d.before+"% → "+d.after+"%",d.records.map(r=>"<p>"+esc(r.date)+" · "+(r.kind==="complete"?"оказано":"срыв")+"</p>").join(""))).join("")||"Нет общих услуг"):""));
+  }
   const supplierCard = (p) => {
     const { supplier, passport: v, contract: k } = p;
     const agreement = { supplier, revision: k?.revision || 0 };
     const current = { supplier, revision: v?.revision || 0 };
     return `<article class="hub-card">
-      <h3>${esc(supplier)}</h3>
+      <h3>${esc(supplier)}</h3>${v ? followUp(p) : ""}
+      ${v ? panel("Исполнение по журналу сотрудника",
+         "<p>Оказано · "+p.quality.delivered+" · срывов поставщика · "+p.quality.missed+
+         " · "+(p.quality.rating==null?"вне рейтинга":p.quality.rating+"% исполнения")+
+         (p.quality.p90==null?"":" · 90% ответов до "+p.quality.p90+" мин")+"</p>"+
+         p.quality.events.map(e=>"<p>"+esc(e.departure)+" · "+esc(e.service)+" · "+({complete:"оказано",supplier:"срыв",customer:"отмена туристом"})[e.kind]+" · "+e.minutes+" мин</p>").join("")+
+         form(admin+"outcome",text("Уникальный код рейса или услуги","service","","maxlength=80")+
+           text("Дата оказания","departure","","type=date")+
+           '<label>Итог<select name="kind"><option value="complete">Оказано</option><option value="supplier">Отказ поставщика</option><option value="customer">Отмена туристом</option></select></label>'+
+           number("Минут до ответа","minutes",2,0,525600),"Зафиксировать итог",{supplier})) : ""}
       <p>${v?.checked ? "Проверка отмены пройдена" : "Доступен только поиск"}</p>
       ${v ? `<p class="hub-muted">Паспорт № ${v.revision} · ${esc(v.email)} / ${esc(v.contact)}<br>Авансы ${money(p.reserved)} из ${money(v.ceiling)}</p>` : ""}
       ${panel(

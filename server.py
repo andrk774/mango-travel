@@ -30,6 +30,10 @@ import briefing
 import trip_chat
 import journey_ops
 import matching
+import rental
+import waitlist
+import trip_dialog
+import editorial
 import mini
 import seo
 import supplier_safety
@@ -206,6 +210,8 @@ def get(c, query, *params):
 
 
 def tours(c, all_rows=False):
+    events=editorial.calendar(c) if not all_rows else []
+    places={r["tour"]:dict(r) for r in c.execute("SELECT * FROM tour_region")}
     used = supply.inventory(c)
     restricted = set() if all_rows else travel_service.restricted_photos(c)
     checked = supplier_safety.ready(c)
@@ -228,6 +234,12 @@ def tours(c, all_rows=False):
             t["image"] = travel_service.PLACEHOLDER
         for field in ("dates", "rates", "points", "family", "access_route"):
             t[field] = json.loads(t[field])
+        if t["id"] in places:
+            for k in ("region","district"):
+                t[k]=places[t["id"]][k]
+        if events:
+            t["dates"]=editorial.permitted(t,events,t["dates"])
+            t["rates"]={day:rate for day,rate in t["rates"].items() if day in t["dates"]}
         expired = supply.stale(t, now())
         t["slots"] = {
             d: max(0, supply.rate(t, d)["capacity"] - used.get((t["id"], d), 0))
@@ -436,6 +448,8 @@ def validate_family(fields, nights):
 
 
 class Tour(Payload):
+    region:str=Field(default="",max_length=64)
+    district:str=Field(default="",max_length=64)
     title: str = Field(min_length=3, max_length=96)
     place: str = Field(min_length=2, max_length=60)
     country: str = Field(min_length=2, max_length=60)
@@ -473,6 +487,10 @@ def edit(tour_id: int, d: Tour, request: Request):
         dates = sorted({dt.isoformat() for dt in d.dates})
         if not dates and not d.feed_key:
             fail("Укажите дату.")
+        if (re.search(r"перел[её]т\s+(?:уже\s+)?включ[её]н",d.description,re.I)
+                and (not re.search(r"перел[её]т",d.includes,re.I) or
+                     re.search(r"перел[её]т[^\n]*(?:отдельно|не включ[её]н)",d.includes,re.I))):
+            fail("Уточните перелёт. Описание обещает его включение, но это не подтверждено составом тарифа.",422)
         if set(d.rates) - set(dates):
             fail("Укажите даты для всех тарифов.")
         if d.feed_key and not d.supplier:
@@ -486,7 +504,9 @@ def edit(tour_id: int, d: Tour, request: Request):
             fail("Код прайса уже связан с другим туром.", 409)
         if d.active and not d.feed_key and dates[-1] < date.today().isoformat():
             fail("Добавьте будущую дату для публикации.")
-        data = d.model_dump(exclude={"version"})
+        data = d.model_dump(exclude={"version","region","district"})
+        if d.active and editorial.permitted(data,editorial.calendar(c),dates)!=dates:
+            fail("Даты расходятся с календарём редакции. Уточните описание мероприятия и сроки.",422)
         validate_family(d.family, d.nights)
         data["family"] = json.dumps(d.family, ensure_ascii=False)
         for segment, item in d.access_route.items():
@@ -533,10 +553,12 @@ def edit(tour_id: int, d: Tour, request: Request):
                 f"INSERT INTO tours({','.join(data)}) VALUES({','.join('?' for k in data)})",
                 list(data.values()),
             )
+            editorial.save_place(c,cur.lastrowid,d)
             return dict(id=cur.lastrowid)
         old = get(c, "SELECT * FROM tours WHERE id=?", tour_id)
         if old["version"] != d.version:
-            fail("Тур уже изменён. Обновите страницу.", 409)
+            return JSONResponse({"detail":"Тур уже изменён. Сверьте обе версии перед обновлением.",
+                "current":{k:old[k] for k in ("program","description","includes","title","version")}},status_code=409)
         if "cancel_rule" not in d.model_fields_set:
             data.pop("cancel_rule")
         source_changed = old["supplier"] != d.supplier or old["feed_key"] != d.feed_key
@@ -573,6 +595,7 @@ def edit(tour_id: int, d: Tour, request: Request):
                     + ". Сохраните дату и достаточное количество мест.",
                     409,
                 )
+        editorial.save_place(c,tour_id,d)
         c.execute(
             "UPDATE tours SET "
             + ",".join(k + "=?" for k in data)
@@ -669,6 +692,8 @@ def checked_trip(c, d):
     if d.version != t["version"]:
         fail("Условия тура изменились. Обновите страницу.", 409)
     start = d.start.isoformat()
+    if not editorial.permitted(t,editorial.calendar(c),[start]):
+        fail("Условия мероприятия изменились.",409)
     if d.start < date.today() or start not in json.loads(t["dates"]):
         fail("Выберите актуальную дату.")
     if supply.stale(t, now()):
@@ -737,6 +762,7 @@ def create(d: Booking, request: Request, response: Response):
         if previous := replay(c, s, d):
             return previous
         t, tariff = checked_trip(c, d)
+        supplier_safety.check_trial(c,t["supplier"])
         start = d.start.isoformat()
         selection = d.comparison
         if selection and (
@@ -1466,6 +1492,8 @@ def document(request: Request, code: str, kind: str):
             kind == "contract" and s["role"] == "staff" and o["state"] != "cancelled"
         ):
             fail("Сначала подтвердите бронь.", 409)
+        if kind == "voucher":
+            o["logistics"] = trip_dialog.details(c,o["id"])
     cal = kind == "calendar"
     payload = documents.calendar(o) if cal else documents.pdf(o, kind)
     if kind == "voucher":
@@ -1503,14 +1531,36 @@ def recommend(request: Request, d: Preferences):
     fields = ("id", "title", "country", "nights", "price", "best_date", "score")
     return [
         {k: t[k] for k in fields}
-        for t in matching.ranked(catalog, **d.model_dump())[:5]
+        for t in matching.ranked(catalog, **d.model_dump())[:5] if not t["confirm_country"]
     ]
+
+
+class DetailedPreferences(Preferences):
+    excluded: list[tuple[str, str]] = Field(default_factory=list, max_length=30)
+
+
+@app.post("/api/recommend/detail")
+def recommend_detail(request: Request, d: DetailedPreferences):
+    limit(request, "match", 60, 60)
+    with db() as c:
+        catalog = tours(c)
+    criteria = d.model_dump(exclude={"query"})
+    ranked = matching.ranked(catalog, d.query, **criteria)
+    fields = ("id", "title", "place", "country", "nights", "price", "best_date", "hints", "confirm_country")
+    return {
+        "items": [{**{k: t[k] for k in fields},"region":t.get("region",""),"district":t.get("district","")} for t in ranked[:5]],
+        "correction": None if ranked else matching.suggest_layout(catalog, d.query, **criteria),
+    }
 
 
 tour_ops.register(app, staff_only, session, owner)
 analytics_ops.register(app, staff_only)
 supplier_safety.register(app, staff_only, session, owner)
 travel_service.register(app, staff_only, session, owner)
+rental.register(app, staff_only, session, owner)
+waitlist.register(app,session,get,limit)
+trip_dialog.register(app,session,owner,limit)
+editorial.register(app,staff_only,session,get,limit)
 journey_ops.register(app, staff_only, session, owner, limit)
 trip_chat.register(app, session, staff_only)
 requotes.register(app,staff_only,session,owner,get,now)

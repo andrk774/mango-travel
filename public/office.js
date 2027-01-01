@@ -313,6 +313,7 @@ function editTour(t = {}) {
     `<form id="tourForm">
  ${f("Название", "title", 'maxlength="96" minlength="3"')}
  <div class="two">${f("Страна", "country", 'maxlength="60" minlength="2"')}${f("Место", "place", 'maxlength="60" minlength="2"')}
+ <label>Область или край<input name="region" maxlength="64" value="${esc(t.region||"")}"></label><label>Район<input name="district" maxlength="64" value="${esc(t.district||"")}"></label>
  ${field("Категория", '<select name="category">' + data.categories.map((c) => option(c, c, t.category)).join("") + "</select>")}
  ${f("Стоимость на человека, ₽", "price", "type=number min=1 max=10000000")}
  ${f("Количество ночей", "nights", "type=number min=1 max=90")}${f("Мест на каждый заезд", "capacity", "type=number min=1 max=1000")}</div>
@@ -324,11 +325,44 @@ function editTour(t = {}) {
  ${text("Что включено, каждый пункт с новой строки", "includes", 2500)}
  ${data.ai ? '<button type="button" data-a="draft" class="text">Предложить описание с ИИ</button>' : ""}
  ${text("Описание", "description", 3000)}
+ <details><summary>Предпросмотр карточки</summary><div id="publication-view"></div></details>
+ <div id="publication-conflict" role="status"></div>
  <label class="check"><input type="checkbox" name="active" ${t.active ? "checked" : ""}> Опубликовать в каталоге</label>
  <label class="check"><input type="checkbox" name="featured" ${t.featured ? "checked" : ""}> Приоритет на главной странице</label>
  ${errorBlock}<button class="primary full" type="submit">Сохранить тур</button></form>`,
     true,
   );
+  const publication=$("#tourForm");
+  function previewText(){
+    const values = new FormData(publication);
+    const summary = values.get("description") || "";
+    const title = values.get("title") || "";
+    const estimate = s => Math.ceil(s.trim().split(/\s+/).filter(Boolean).length * 60 / 180);
+    const excerpt = (s,n) => {
+      const chars=Array.from(s);
+      return esc(chars.slice(0,n).join(""))+(chars.length>n?"… <s>"+esc(chars.slice(n).join(""))+"</s>":"");
+    };
+    const conditions = values.get("includes") || "";
+    const program=values.get("program")||"";
+    const channels = [["Телефон",34],["Каталог",64]].map(([label,n])=>
+      "<p>"+label+" · "+n+" знака · "+excerpt(title,n)+"<br>"+excerpt(conditions,n*2)+"</p>");
+    const sections={title:"Название",description:"Описание",program:"Программа",includes:"Что включено"};
+    const changes = Object.entries(sections).filter(([k])=>String(t[k]||"")!==values.get(k));
+    const lines = Object.keys(sections).map(k=>values.get(k)||"").join(" ");
+    const dates=[...lines.matchAll(/\b(20\d\d-\d\d-\d\d)\b/g)].map(m=>m[1]);
+    const old=dates.filter(d=>d<new Date().toISOString().slice(0,10));
+    const preview=$("#publication-view");
+    preview.innerHTML=channels.join("")+
+      "<p>Чтение при 180 словах в минуту · обзор "+estimate(summary)+" с · полностью "+
+      estimate(summary+" "+program+" "+conditions)+" с</p>"+
+      program.split("\n").filter(s=>s.trim()).map((s,i)=>"<span>День "+(i+1)+" · "+estimate(s)+" с </span>").join(" · ")+
+      (old.length?"<p>Проверьте прошедшие даты · "+esc(old.join(", "))+"</p>":"")+
+      (t.id?changes.map(([k,label])=>"<details><summary>Изменено · "+label+"</summary><p><s>"+esc(t[k]||"")+"</s></p><p>"+esc(values.get(k))+"</p></details>").join(""):"");
+    terms(preview,lines);
+  }
+  const terms=TourEditor.rules(publication,previewText);
+  publication.addEventListener("input",previewText);
+  previewText();
   $("#upload").onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -379,6 +413,20 @@ function editTour(t = {}) {
       active: !!v.active,
       featured: !!v.featured,
       version: t.version || 0,
+    }).catch(err=>{
+      if(err.status===409 && err.current && publication.isConnected){
+        const box=$("#publication-conflict");
+        box.replaceChildren();
+        for(const [key,label] of Object.entries({title:"Название",description:"Описание",program:"Программа",includes:"Состав цены"})){
+          if(v[key]===err.current[key])continue;
+          const group=document.createElement("section");
+          group.innerHTML="<h3>"+label+"</h3><p>Ваша редакция</p><pre></pre><p>На сервере</p><pre></pre>";
+          const [mine,theirs]=group.querySelectorAll("pre");
+          mine.textContent=v[key];theirs.textContent=err.current[key];
+          box.append(group);
+        }
+      }
+      throw err;
     });
     dlg.close();
     await office();

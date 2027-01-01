@@ -118,7 +118,7 @@ async function api(url, payload, signal) {
   if (!r.ok)
     throw Object.assign(
       Error(v.detail || "Не получилось связаться с сервером."),
-      { status: r.status },
+      { status: r.status, current: v.current },
     );
   if (["auth", "mini"].includes(url)) await clearTripCopy();
   return v;
@@ -523,8 +523,8 @@ function detail(t) {
     dates[0]?.[0];
   main.innerHTML =
     wrap(`<div class="row crumbs"><a class="text" href="/catalog">${ic("ArrowLeft", 18)} Каталог туров</a><div class="tools">${iconButton("share", "Share2", "Поделиться")}${iconButton("fav", "Heart", "Добавить в избранное", t.id)}</div></div>
- <div class="tour-layout"><section><img class="cover" src="${photo(t.image)}" alt="${esc(t.place)}"><div class="detail">${ic("MapPin", 17)} ${esc(t.country)} · ${esc(t.place)} <i></i> ${nights(t.nights)}</div>
- ${mangoCompare.sponsor(t)}<h1>${esc(t.title)}</h1><p class="lead">${esc(t.description)}</p></section>
+ <div class="tour-layout"><section><img class="cover" src="${photo(t.image)}" alt="${esc(t.place)}"><div class="detail">${ic("MapPin", 17)} ${esc([t.country,t.region,t.district,t.place].filter(Boolean).join(" · "))} <i></i> ${nights(t.nights)}</div>
+ ${mangoCompare.sponsor(t)}<h1>${esc(t.title)}</h1><p class="lead">${esc(t.description)}</p>${data.role==="client"?'<details id="tour-correction"></details>':""}</section>
  <aside class="box booking"><h2><span id="unit">${money(fare(t, first))}</span> <small>/ чел.</small></h2>
  ${
    t.search_only
@@ -537,10 +537,23 @@ function detail(t) {
      : "<p>Свободных мест нет.</p>"
  }
  ${data.demo ? "<small>Демонстрационный тур. Реальные брони не оформляются.</small>" : ""}</aside>
- <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}${routeAccess(t)}${data.role?`<a class="soft" href="/account?section=brief&trip=${t.id}-${esc(t.dates.find(d=>d===params.get("start"))||t.dates[0])}">Сведения о заезде и подписка</a>`:""}${Family.panel(t)}${Itinerary.panel()}<h2>В стоимость входит</h2>${bullets(t.includes)}
+ <section class="program"><h2>Программа тура</h2>${route(t.program)}${landmarks(t)}${routeAccess(t)}${data.role?`<a class="soft" href="/account?section=brief&trip=${t.id}-${esc(t.dates.find(d=>d===params.get("start"))||t.dates[0])}">Сведения о заезде и подписка</a>`:""}${Family.panel(t)}${Itinerary.panel()}
+ <details id="route-checks" class="mt-planner"><summary>Проверить планы на поездку</summary>
+ <p>Учебные примеры. Замените значения данными из своих документов. Расчёты остаются в этой вкладке. Они не подтверждают бронирование и не заменяют правила перевозчика.</p>
+ <label>Тема<select></select></label><form autocomplete="off"><div class="mt-window"></div>
+ <button class="primary" type="submit">Проверить план</button><output aria-live="polite"></output></form></details>
+ <details class="mt-planner" id="bike-check"><summary>Велотрек по дням · импорт и GPX</summary>
+ <p>Запреты берутся из вашего файла. Каждая точка должна находиться в пределах 150 км от одной из остановок. Данные остаются здесь. Участки не соединяются автоматически.</p>
+ <p>Пример участка в массиве JSON. При запрете укажите closed со значением true и отдельный массив detour с точками согласованного объезда.</p>
+ <code style="overflow-wrap:anywhere">[{"day":1,"closed":false,"points":[{"lat":55.75,"lon":37.62},{"lat":55.76,"lon":37.61}]}]</code>
+ <label>JSON до 1 МБ<input type="file" id="bike-track" accept=".json,application/json"></label><div aria-live="polite"></div></details>
+ <h2>В стоимость входит</h2>${bullets(t.includes)}
  <p>Дорога до места встречи и обратно, визы и личные расходы оплачиваются отдельно, если в описании не указано иное.</p></section></div>`);
   bindWidths();
   Itinerary.bind();
+  RouteChecks.bind(t);
+  TourEditor.report(t);
+  if(data.role==="client" && !t.supplier && Object.keys(t.slots).length) waitForTour(t);
   Family.update(t,"");
   if (window.L) initRoute(t);
   if (dates.length && !t.search_only) {
@@ -721,6 +734,7 @@ function login(register = false, staff = false) {
         ids: [...new Set([...saved, ...me.favorites])],
       });
       localStorage.removeItem("mtFav");
+      localStorage.removeItem("mtIgnoredPlaces");
     }
     location.reload();
   });

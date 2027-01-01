@@ -78,6 +78,10 @@ def setup():
     from tour_ops_schema import SCHEMA as OPS_SCHEMA
     from travel_service import SCHEMA as SERVICE_SCHEMA
     from trip_options import SCHEMA as OPTIONS_SCHEMA
+    from rental import SCHEMA as RENTAL_SCHEMA
+    from waitlist import SCHEMA as WAIT_SCHEMA
+    from trip_dialog import SCHEMA as DIALOG_SCHEMA
+    from editorial import SCHEMA as EDITORIAL_SCHEMA
 
     DB.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with db(True) as c:
@@ -94,6 +98,10 @@ def setup():
             + JOURNEY_SCHEMA
             + SERVICE_SCHEMA
             + OPTIONS_SCHEMA
+            + RENTAL_SCHEMA
+            + WAIT_SCHEMA
+            + DIALOG_SCHEMA
+            + EDITORIAL_SCHEMA
         )
         c.execute("BEGIN IMMEDIATE")
         mode = c.execute("SELECT value FROM metadata WHERE key='demo'").fetchone()

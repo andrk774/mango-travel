@@ -26,6 +26,49 @@ class SupplierSafety(unittest.TestCase):
         self.assertEqual(r.status_code, status, r.text)
         return r.json()
 
+    def test_outcomes(self):
+        self.partner()
+        event={"supplier":"Лагуна","service":"AA-003","departure":date.today().isoformat(),"kind":"supplier","minutes":60}
+        self.post("outcome",event,who=self.guest,status=403)
+        for _ in range(5):
+            status=self.post("outcome",event)
+            self.assertEqual(status["missed"],1)
+            self.assertIsNone(status["rating"])
+        for i in range(9):
+            status=self.post("outcome",event|{"service":str(i),"minutes":2,"kind":"customer" if not i else "complete"})
+        self.assertEqual((status["delivered"],status["missed"],status["p90"]),(8,1,2))
+        self.assertEqual(status["rating"],88.9)
+
+    def test_quality_tasks_and_transfer(self):
+        today=date.today()
+        self.partner("Исток")
+        event={"supplier":"Исток","service":"Отель","departure":(today-timedelta(days=1)).isoformat(),"minutes":2,"kind":"complete"}
+        self.post("outcome",event)
+        self.partner()
+        self.post("outcome",{**event,"supplier":"Лагуна","departure":today.isoformat(),"kind":"supplier"})
+        def act(action,**kw):
+            return self.post("follow-up",{"supplier":"Лагуна","action":action,**kw})
+        x=act("transfer",title="Исток",day=today.isoformat())
+        self.assertEqual(x["missed"],1)
+        self.assertEqual(x["delivered"],0)
+        self.assertEqual(x["comparison"]["details"][0]["before"],100)
+        self.assertEqual(x["comparison"]["details"][0]["after"],0)
+        self.assertIsNone(x["contact_at"])
+        self.assertTrue(act("ping")["contact_at"])
+        for n in range(3):
+            todo=act("task",title=str(n),day=today.isoformat())
+        for t in todo["tasks"][:2]:
+            done=act("done",amount=t["id"])
+        self.assertEqual(done["open"],1)
+        act("trial",amount=1)
+        self.book(self.guest)
+        with storage.db() as c:
+            with self.assertRaises(safe.HTTPException):
+                safe.check_trial(c,"Лагуна")
+        act("trial",amount=0)
+        with storage.db() as c:
+            safe.check_trial(c,"Лагуна")
+
     def reviewer(self):
         password = secrets.token_hex(14)
         storage.staff("approver@example.org", password)

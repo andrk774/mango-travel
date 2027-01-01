@@ -40,12 +40,19 @@ function landmarks(t) {
  <div class="mt-stops">${t.points.map((pt, i) => `<button data-a="pin" data-id="${i}" aria-pressed="false"><b>${i + 1}</b> ${esc(pt.label)}</button>`).join("")}</div>
  <div class="buttons"><button class="soft" data-a="allPins">Весь маршрут</button>
  ${data.tiles ? '<button class="soft" data-a="layers">Показать улицы</button>' : ""}
- <a class="text" target="_blank" rel="noreferrer" id="mt-coords">Открыть точку в OpenStreetMap</a></div></section>`;
+ <a class="text" target="_blank" rel="noreferrer" id="mt-coords">Открыть точку в OpenStreetMap</a>
+ <a class="text" id="mt-geo">В приложении карт</a></div>
+ <p id="mt-location" role="status"></p>
+ <details class="mt-planner"><summary>Сверить координаты с маршрутом</summary>
+ <form id="check-coords"><div class="mt-window">
+ <label>Широта<input type="number" required name="lat" min="-90" max="90" step="any"></label>
+ <label>Долгота<input type="number" required name="lon" min="-180" max="180" step="any"></label></div>
+ <button class="soft">Проверить</button><output role="status"></output></form></details></section>`;
 }
 let routeMap, markers, pointsBounds;
 function initRoute(t) {
   if (!$("#route-map")) return;
-  const coords = t.points.map((p) => [p.lat, p.lon]);
+  const coords = RouteChecks.unroll(t.points);
   const map = (routeMap = L.map("route-map", {
     scrollWheelZoom: false,
     attributionControl: false,
@@ -94,8 +101,12 @@ function selectPoint(i, focus = true) {
   );
   $("#mt-coords").href =
     `https://www.openstreetmap.org/?mlat=${pt.lat}&mlon=${pt.lon}#map=13/${pt.lat}/${pt.lon}`;
+  $("#mt-geo").href = "geo:"+pt.lat+","+pt.lon;
+  const previous=cardTour.points[i-1];
+  $("#mt-location").textContent="№ "+(i+1)+" · "+pt.label+" · "+pt.lat+", "+pt.lon+
+    (previous?" · от предыдущей по прямой "+RouteChecks.distance(previous,pt).toFixed(2)+" км":"");
   if (focus) {
-    routeMap.setView([pt.lat, pt.lon], Math.max(routeMap.getZoom(), 10), {
+    routeMap.setView(markers[i].getLatLng(), Math.max(routeMap.getZoom(), 10), {
       animate: false,
     });
     markers[i].openPopup();
@@ -131,23 +142,67 @@ async function initMini() {
   location.replace(params.get("section") === "service" ? "/account?section=service" : "/catalog");
 }
 function smarterMatch() {
+  const form = $("#match"), output = $("#shortlist");
+  const excluded = new Set();
+  try {
+    const raw = JSON.parse(localStorage.mtIgnoredPlaces || "[]");
+    for (const pair of raw.slice(0,30))
+      if (Array.isArray(pair) && pair.length === 2 && pair.every(v => typeof v === "string" && v.length <= 80))
+        excluded.add(JSON.stringify(pair));
+  } catch { /* Session only in private mode. */ }
+  const panel = document.createElement("div");
+  form.before(panel);
+  function render() {
+    panel.replaceChildren();
+    for (const key of excluded) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "soft";
+      b.textContent = "Вернуть · " + JSON.parse(key).join(" / ");
+      b.onclick = () => {excluded.delete(key); update()};
+      panel.append(b);
+    }
+  }
+  function update() {
+    try {localStorage.mtIgnoredPlaces = JSON.stringify(Array.from(excluded, JSON.parse))}
+    catch {toast("Изменение действует до закрытия подбора.")}
+    render();
+    output.replaceChildren();
+    form.requestSubmit();
+  }
+  render();
   return async (v) => {
-    const list = await api("recommend", {
-      ...v,
-      budget: +v.budget || 0,
-      min_nights: +v.min_nights || 1,
+    const selected = JSON.stringify([...excluded]);
+    const {items, correction} = await api("recommend/detail", {
+      ...v, excluded: Array.from(excluded, JSON.parse),
+      budget: +v.budget || 0, min_nights: +v.min_nights || 1,
     });
-    $("#shortlist").innerHTML =
-      list
-        .map((t) =>
-          link(
-            `/tour/${t.id}?people=${v.people}&date=${t.best_date}`,
-            `<span>${esc(t.title)}<small>${esc(t.country)} · ${dateLabel(t.best_date)} · ${nights(t.nights)}</small></span><b>${money(t.price)}</b>`,
-            "suggestion mt-match",
-          ),
-        )
-        .join("") ||
-      "<p>По этим условиям туров нет. Попробуйте другие даты или пожелания.</p>";
+    if (selected !== JSON.stringify([...excluded])) {
+      setTimeout(() => { if(form.isConnected) form.requestSubmit() },0);
+      return;
+    }
+    output.innerHTML = items.map((t, i) => {
+      const target = "/tour/" + t.id + "?people=" + Number(v.people) + "&start=" + t.best_date;
+      const info = [t.place, t.district, t.region, t.country, dateLabel(t.best_date), nights(t.nights)].filter(Boolean).join(" · ");
+      const title = '<span>' + esc(t.title) + '<small>' + esc(info) + '</small></span><b>' + money(t.price) + '</b>';
+      const offer = link(target, title, "suggestion mt-match");
+      return '<div>' + t.hints.map(h => '<small>' + esc(h) + '</small>').join(" ") +
+        (t.confirm_country ? '<details><summary>Показать другую страну · ' + esc(t.country) + '</summary>' + offer + '</details>' : offer) +
+        '<button class="soft" data-exclude="' + i + '">Исключить · ' + esc(t.place) + '</button></div>';
+    }).join("") || "<p>По этим условиям туров нет. Попробуйте другие даты или пожелания.</p>";
+    if (correction) {
+      const b = document.createElement("button");
+      b.className = "soft";
+      b.textContent = "Искать «" + correction + "» вместо «" + v.query + "»";
+      b.onclick = () => {form.elements.query.value = correction; form.requestSubmit()};
+      output.prepend(b);
+    }
+    for (const b of output.querySelectorAll("[data-exclude]")) b.onclick = () => {
+      if (excluded.size >= 30) return toast("Верните одно из 30 исключённых мест.");
+      const t = items[Number(b.dataset.exclude)];
+      excluded.add(JSON.stringify([t.country, t.place]));
+      update();
+    };
   };
 }
 const numOrNull = (v) => (v === "" ? null : +v);
@@ -491,5 +546,42 @@ function bindWidths(){
       out.textContent=!chair.validity.valid || !cm ? "" :
         space<=0 ? " · нет запаса ширины" : " · запас "+space+" см";
     }
+  };
+}
+function waitForTour(t) {
+  const panel=document.createElement("details");
+  panel.className="mt-planner";
+  panel.innerHTML='<summary>Лист ожидания на заезд</summary><p>В порядке записи для целой группы. Проверяйте статус здесь. При наличии мест окно ответа действует 15 минут. Места не блокируются до оформления брони. Уступка перемещает в конец.</p>'+
+    '<label>Дата<select>'+Object.keys(t.slots).sort().map(d=>option(d,dateLabel(d,true),"")).join("")+
+    '</select></label><label>Человек'+countSelect(1)+'</label>'+
+    '<label class="check"><input type="checkbox" name="linked">Взаимозаменяемая дата. При бронировании другой отмеченной даты этого тура запись снимается.</label>'+
+    '<div class="buttons"><button class="soft" data-wait="status">Обновить</button><button class="primary" data-wait="join">Встать в очередь</button>'+
+    '<button class="soft" data-wait="yield">Уступить</button><button class="soft" data-wait="leave">Снять запись</button></div><output aria-live="polite"></output>';
+  $("#route-checks").before(panel);
+  const out=panel.querySelector("output"), [day,count]=panel.querySelectorAll("select");
+  panel.onchange=()=>out.replaceChildren();
+  panel.onclick=async e=>{
+    const action=e.target.dataset.wait;
+    if(!action)return;
+    const controls=panel.querySelectorAll("select,button,input");
+    controls.forEach(c=>c.disabled=true);
+    try {
+      const v=await api("tours/"+t.id+"/wait",{action,departure:day.value,people:Number(count.value),linked:panel.querySelector('[name=linked]').checked});
+      out.replaceChildren();
+      if(v.stats)out.textContent="За 7 дней на эту дату принято "+v.stats.accepted+", истекло "+v.stats.expired+". ";
+      if(!v.ticket){out.append("На эту дату нет активной записи.");return}
+      panel.querySelector('[name=linked]').checked=v.linked;
+      count.value=v.people;
+      out.textContent+="Запись № "+v.ticket+" · позиция "+v.position+" · группа "+v.people+
+        " · не хватает мест "+v.missing+" · цена при записи "+money(v.previous)+" · сейчас "+money(v.current);
+      if(v.until){
+        const a=document.createElement("a");
+        a.className="text";
+        a.href="/tour/"+t.id+"?start="+day.value+"&people="+v.people;
+        a.textContent=" Перейти к оформлению до "+new Date(v.until*1000).toLocaleString("ru-RU");
+        out.append(a);
+      }
+    }catch(err){out.textContent=err.message}
+    finally{controls.forEach(c=>c.disabled=false)}
   };
 }
